@@ -19,7 +19,7 @@ const s3 = require("./s3");
 
 const router = express.Router();
 
-const BUCKET = process.env.AWS_S3_BUCKET || "test-s3-shiftfls";
+const BUCKET = process.env.AWS_S3_BUCKET || "shiftfills";
 
 // ============================================
 // IMAGE UPLOAD CONFIGURATION
