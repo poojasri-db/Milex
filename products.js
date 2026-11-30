@@ -187,7 +187,7 @@ router.get("/get", async (req, res) => {
         } = req.query;
 
         const [result] = await db.query(
-            "CALL sp_m_products_get(?,?,?,?,?,?,?)",
+            "CALL sp_m_products_get_new(?,?,?,?,?,?,?)",
             [
                 PRODUCT_ID,
                 CATEGORY_ID,
