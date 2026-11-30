@@ -22,7 +22,7 @@ router.get("/", authenticateToken, async (req, res) => {
         }
 
         const [result] = await db.query(
-            "CALL sp_m_return_status(?)",
+            "CALL sp_m_return_status_new(?)",
             [returnStatusId]
         );
 
