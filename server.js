@@ -62,6 +62,7 @@ const search = require("./search");
 const admincat = require("./admincat");
 const adminbrand = require("./adminbrand");
 const adminsubcat = require("./adminsubcat");
+const banner = require("./banner");
 
 
 
@@ -123,6 +124,7 @@ app.use("/api/search", search);
 app.use("/api/admincat", admincat);
 app.use("/api/adminbrand", adminbrand);
 app.use("/api/adminsubcat", adminsubcat);
+app.use("/api/banner", banner);
 
 
 const PORT = process.env.PORT || 81;
