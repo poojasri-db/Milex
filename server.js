@@ -1,11 +1,29 @@
+
 require("dotenv").config();
 
 const express = require("express");
+const cors = require("cors");
 const s3Routes = require("./s3_upload");
+
 const app = express();
 
+// ==========================================
+// CORS CONFIGURATION
+// ==========================================
+app.use(cors({
+    origin: "*",
+    methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"]
+}));
+
+// ==========================================
+// BODY PARSER
+// ==========================================
 app.use(express.json());
 
+// ==========================================
+// API ROUTE IMPORTS
+// ==========================================
 const sellerOnboarding = require("./seller_onboarding");
 const customerregistration = require("./customer_registration");
 const userLogin = require("./user_login");
@@ -65,8 +83,9 @@ const adminsubcat = require("./adminsubcat");
 const banner = require("./banner");
 const charts = require("./charts");
 
-
-
+// ==========================================
+// API ROUTE REGISTRATION
+// ==========================================
 app.use("/api/seller_onboarding", sellerOnboarding);
 app.use("/api/customer_registration", customerregistration);
 app.use("/api/user", userLogin);
@@ -101,7 +120,6 @@ app.use("/api/all_status", allstatus);
 app.use("/api/payment_status", paymentstatus);
 app.use("/api/shipping_status", shippingstatus);
 app.use("/api/order_count", ordercount);
-app.use("/api/colours", colours);
 app.use("/api/customer_address", customeraddress);
 app.use("/api/return_request", returnrequest);
 app.use("/api/return_count", returncount);
@@ -128,13 +146,35 @@ app.use("/api/adminsubcat", adminsubcat);
 app.use("/api/banner", banner);
 app.use("/api/charts", charts);
 
+// ==========================================
+// TEST ROUTE
+// ==========================================
+app.get("/", (req, res) => {
+    res.send("API server is running");
+});
 
+// ==========================================
+// ERROR HANDLER
+// ==========================================
+app.use((err, req, res, next) => {
+    console.error("API Error:", err.message);
+
+    if (res.headersSent) {
+        return next(err);
+    }
+
+    res.status(err.status || 500).json({
+        STATUS: "ERROR",
+        MESSAGE: err.message || "Internal server error"
+    });
+});
+
+// ==========================================
+// START SERVER
+// ==========================================
 const PORT = process.env.PORT || 81;
 
 app.listen(PORT, () => {
-    console.log(`Server running`);
-});  
-
-
- 
-
+    console.log(`Server running on port ${PORT}`);
+    console.log(`API URL: http://localhost:${PORT}`);
+});
