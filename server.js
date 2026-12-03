@@ -10,8 +10,11 @@ const app = express();
 // ==========================================
 // CORS CONFIGURATION
 // ==========================================
+// Allow every frontend address. "origin: true" sends the requesting address back
+// (a plain "*" is rejected by browsers when the request carries cookies, as login does).
 app.use(cors({
-    origin: "*",
+    origin: true,
+    credentials: true,
     methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"]
 }));
