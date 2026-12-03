@@ -12,7 +12,7 @@ const db = require("./db");
 router.get("/get", async (req, res) => {
     try {
         const [result] = await db.query(
-            "CALL sp_m_category_get(?)",
+            "CALL sp_m_category_get_new(?)",
             ["-1"]
         );
 
