@@ -5,103 +5,51 @@ const authenticateToken = require("./auth_middleware");
 
 const router = express.Router();
 
-// Helper function to execute stored procedures
-async function executeProcedure(procedure, params) {
-    const placeholders = params.map(() => "?").join(", ");
-
-    const [result] = await db.query(
-        `CALL ${procedure}(${placeholders})`,
-        params
-    );
-
-    return result[0] || [];
-}
-
-// GET: Complete Dashboard Charts API
+// GET: Complete Dashboard Details
 router.get("/", authenticateToken, async (req, res) => {
     try {
-        const { DATE_FILTER_ID, LIMIT = 10, OFFSET = 0 } = req.query;
 
-        // Validation
-        if (!DATE_FILTER_ID || !Number.isInteger(Number(DATE_FILTER_ID)) ||
-            Number(DATE_FILTER_ID) <= 0) {
+        const { DATE_FILTER_ID } = req.query;
+
+        // Validate DATE_FILTER_ID
+        if (
+            !DATE_FILTER_ID ||
+            !Number.isInteger(Number(DATE_FILTER_ID)) ||
+            Number(DATE_FILTER_ID) <= 0
+        ) {
             return res.status(400).json({
                 STATUS: "FAILURE",
                 MESSAGE: "Valid DATE_FILTER_ID is required"
             });
         }
 
-        const filterId = Number(DATE_FILTER_ID);
-        const limit = Number(LIMIT);
-        const offset = Number(OFFSET);
+        // Execute Stored Procedure
+        const [result] = await db.query(
+            "CALL sp_dashboard_get_details(?)",
+            [Number(DATE_FILTER_ID)]
+        );
 
-        if (!Number.isInteger(limit) || limit <= 0 ||
-            !Number.isInteger(offset) || offset < 0) {
-            return res.status(400).json({
-                STATUS: "FAILURE",
-                MESSAGE: "Invalid LIMIT or OFFSET"
-            });
-        }
+        // Extract all six result sets
+        const dashboardData = {
 
-        // Execute all dashboard stored procedures
-        const [
-            summary,
-            salesPerformance,
-            ordersChart,
-            orderStatus,
-            recentOrders,
-            topSellers
-        ] = await Promise.all([
+            SUMMARY: result[0]?.[0] || {},
 
-            executeProcedure(
-                "sp_dashboard_summary",
-                [filterId]
-            ),
+            SALES_PERFORMANCE: result[1] || [],
 
-            executeProcedure(
-                "sp_dashboard_sales_performance",
-                [filterId]
-            ),
+            ORDERS_PERFORMANCE: result[2] || [],
 
-            executeProcedure(
-                "sp_dashboard_orders_chart",
-                [filterId]
-            ),
+            ORDER_STATUS: result[3] || [],
 
-            executeProcedure(
-                "sp_dashboard_order_status",
-                [filterId]
-            ),
+            RECENT_ORDERS: result[4] || [],
 
-            executeProcedure(
-                "sp_dashboard_recent_orders",
-                [filterId, limit, offset]
-            ),
+            TOP_SELLERS: result[5] || []
 
-            executeProcedure(
-                "sp_dashboard_top_sellers",
-                [filterId, limit, offset]
-            )
-
-        ]);
+        };
 
         return res.status(200).json({
             STATUS: "SUCCESS",
-            MESSAGE: "Dashboard data fetched successfully",
-
-            DATA: {
-                SUMMARY: summary[0] || {},
-
-                SALES_PERFORMANCE: salesPerformance,
-
-                ORDERS_CHART: ordersChart,
-
-                ORDER_STATUS: orderStatus,
-
-                RECENT_ORDERS: recentOrders,
-
-                TOP_SELLERS: topSellers
-            }
+            MESSAGE: "Dashboard details fetched successfully",
+            DATA: dashboardData
         });
 
     } catch (error) {
@@ -110,9 +58,9 @@ router.get("/", authenticateToken, async (req, res) => {
 
         return res.status(500).json({
             STATUS: "FAILURE",
-            MESSAGE: "Failed to fetch dashboard data",
-            ERROR: error.sqlMessage || error.message
+            MESSAGE: error.sqlMessage || error.message
         });
+
     }
 });
 
