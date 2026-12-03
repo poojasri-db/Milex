@@ -85,6 +85,7 @@ const adminbrand = require("./adminbrand");
 const adminsubcat = require("./adminsubcat");
 const banner = require("./banner");
 const charts = require("./charts");
+const support = require("./support");
 
 // ==========================================
 // API ROUTE REGISTRATION
@@ -148,6 +149,7 @@ app.use("/api/adminbrand", adminbrand);
 app.use("/api/adminsubcat", adminsubcat);
 app.use("/api/banner", banner);
 app.use("/api/charts", charts);
+app.use("/api/support", support);
 
 // ==========================================
 // TEST ROUTE
