@@ -174,6 +174,8 @@ router.put("/update", authenticateToken, async (req, res) => {
 // PUBLIC API
 // ==========================================
 
+
+
 router.get("/get", async (req, res) => {
     try {
         const {
@@ -186,21 +188,60 @@ router.get("/get", async (req, res) => {
             OFFSET = 0
         } = req.query;
 
+        let loginType = "CUSTOMER";
+
+        // Check whether Authorization token is provided
+        const authHeader = req.headers.authorization;
+
+        if (authHeader && authHeader.startsWith("Bearer ")) {
+
+            // Validate token
+            await new Promise((resolve, reject) => {
+                authenticateToken(req, res, (error) => {
+                    if (error) {
+                        return reject(error);
+                    }
+                    resolve();
+                });
+            });
+
+            // Get role from authenticated user
+            loginType = String(
+                req.user.LOGIN_TYPE ||
+                req.user.USER_TYPE ||
+                req.user.ROLE ||
+                ""
+            ).trim().toUpperCase();
+
+        } else {
+            // Guest users are treated as customers
+            loginType = "CUSTOMER";
+        }
+
+        // Validate login type
+        if (!["CUSTOMER", "SELLER", "ADMIN"].includes(loginType)) {
+            return res.status(403).json({
+                status: false,
+                message: "Invalid or unauthorized login type"
+            });
+        }
+
+        // Execute stored procedure
         const [result] = await db.query(
-            "CALL sp_m_products_get_new(?,?,?,?,?,?,?)",
+            "CALL sp_m_products_get_new(?,?,?,?,?,?,?,?)",
             [
                 PRODUCT_ID,
                 CATEGORY_ID,
                 BRAND_ID,
                 SELLER_ID,
                 STATUS,
+                loginType,
                 Number(LIMIT),
                 Number(OFFSET)
             ]
         );
 
         const rows = result[0] || [];
-
         const productMap = new Map();
 
         for (const row of rows) {
@@ -218,51 +259,56 @@ router.get("/get", async (req, res) => {
                 });
             }
 
-            const {
-                PRODUCT_ID,
-                PRODUCT_NAME,
-                PRODUCT_CODE_SKU,
-                CATEGORY_ID,
-                SUB_CATEGORY_ID,
-                BRAND_ID,
-                PRODUCT_IMAGE,
-                PRODUCT_VIDEO,
-                PRODUCT_DIMENSION,
-                PRODUCT_DESCRIPTION,
-                HSN_CODE,
-                TAX_RATE,
-                SELLER_ID,
-                IS_ACTIVE,
-                CREATED_BY,
-                UPDATED_BY,
-                CREATED_AT,
-                UPDATED_AT,
-                ...variantDetails
-            } = row;
+            // Add variant only when VARIANT_ID exists
+            if (row.VARIANT_ID !== null) {
 
-            productMap.get(row.PRODUCT_ID).VARIANTS.push(
-                variantDetails
-            );
+                const {
+                    PRODUCT_ID,
+                    PRODUCT_NAME,
+                    PRODUCT_CODE_SKU,
+                    CATEGORY_ID,
+                    SUB_CATEGORY_ID,
+                    BRAND_ID,
+                    PRODUCT_IMAGE,
+                    PRODUCT_VIDEO,
+                    PRODUCT_DIMENSION,
+                    PRODUCT_DESCRIPTION,
+                    HSN_CODE,
+                    TAX_RATE,
+                    SELLER_ID,
+                    IS_ACTIVE,
+                    CREATED_BY,
+                    UPDATED_BY,
+                    CREATED_AT,
+                    UPDATED_AT,
+                    ...variantDetails
+                } = row;
+
+                productMap.get(row.PRODUCT_ID).VARIANTS.push(
+                    variantDetails
+                );
+            }
         }
-
-        const formattedData = Array.from(productMap.values());
 
         return res.status(200).json({
             status: true,
             message: "Product details fetched successfully",
-            data: formattedData
+            data: Array.from(productMap.values())
         });
 
     } catch (error) {
         console.error("Product Get Error:", error);
 
-        return res.status(500).json({
+        if (res.headersSent) {
+            return;
+        }
+
+        return res.status(401).json({
             status: false,
-            message: error.sqlMessage || "Failed to fetch products"
+            message: error.sqlMessage || "Invalid or expired token"
         });
     }
 });
-
 
 
 
