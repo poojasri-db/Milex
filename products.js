@@ -2,15 +2,14 @@
 const express = require("express");
 const router = express.Router();
 const db = require("./db");
-const authenticateToken = require("./auth_middleware");
 
 // ==========================================
 // INSERT PRODUCT
 // POST /api/products/insert
-// PROTECTED API
+// PUBLIC API
 // ==========================================
 
-router.post("/insert", authenticateToken, async (req, res) => {
+router.post("/insert", async (req, res) => {
     try {
         const {
             PRODUCT_NAME,
@@ -32,10 +31,9 @@ router.post("/insert", authenticateToken, async (req, res) => {
             LENGTH,
             WIDTH,
             HEIGHT,
-            SELLER_ID
+            SELLER_ID,
+            CREATED_BY
         } = req.body;
-
-        const CREATED_BY = req.user.USER_ID;
 
         const [result] = await db.query(
             "CALL sp_m_products_insert(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -60,7 +58,7 @@ router.post("/insert", authenticateToken, async (req, res) => {
                 WIDTH,
                 HEIGHT,
                 SELLER_ID,
-                CREATED_BY
+                CREATED_BY || null
             ]
         );
 
@@ -84,10 +82,10 @@ router.post("/insert", authenticateToken, async (req, res) => {
 // ==========================================
 // UPDATE PRODUCT
 // PUT /api/products/update
-// PROTECTED API
+// PUBLIC API
 // ==========================================
 
-router.put("/update", authenticateToken, async (req, res) => {
+router.put("/update", async (req, res) => {
     try {
         const {
             PRODUCT_ID,
@@ -110,10 +108,9 @@ router.put("/update", authenticateToken, async (req, res) => {
             LENGTH,
             WIDTH,
             HEIGHT,
-            SELLER_ID
+            SELLER_ID,
+            UPDATED_BY
         } = req.body;
-
-        const UPDATED_BY = req.user.USER_ID;
 
         const [result] = await db.query(
             "CALL sp_m_products_update(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -139,7 +136,7 @@ router.put("/update", authenticateToken, async (req, res) => {
                 WIDTH,
                 HEIGHT,
                 SELLER_ID,
-                UPDATED_BY
+                UPDATED_BY || null
             ]
         );
 
@@ -166,16 +163,6 @@ router.put("/update", authenticateToken, async (req, res) => {
 // PUBLIC API
 // ==========================================
 
-
-
-// ==========================================
-// GET PRODUCTS
-// GET /api/products/get
-// PUBLIC API
-// ==========================================
-
-
-
 router.get("/get", async (req, res) => {
     try {
         const {
@@ -188,45 +175,9 @@ router.get("/get", async (req, res) => {
             OFFSET = 0
         } = req.query;
 
-        let loginType = "CUSTOMER";
+        // Without token, default login type is CUSTOMER
+        const loginType = "CUSTOMER";
 
-        // Check whether Authorization token is provided
-        const authHeader = req.headers.authorization;
-
-        if (authHeader && authHeader.startsWith("Bearer ")) {
-
-            // Validate token
-            await new Promise((resolve, reject) => {
-                authenticateToken(req, res, (error) => {
-                    if (error) {
-                        return reject(error);
-                    }
-                    resolve();
-                });
-            });
-
-            // Get role from authenticated user
-            loginType = String(
-                req.user.LOGIN_TYPE ||
-                req.user.USER_TYPE ||
-                req.user.ROLE ||
-                ""
-            ).trim().toUpperCase();
-
-        } else {
-            // Guest users are treated as customers
-            loginType = "CUSTOMER";
-        }
-
-        // Validate login type
-        if (!["CUSTOMER", "SELLER", "ADMIN"].includes(loginType)) {
-            return res.status(403).json({
-                status: false,
-                message: "Invalid or unauthorized login type"
-            });
-        }
-
-        // Execute stored procedure
         const [result] = await db.query(
             "CALL sp_m_products_get_new(?,?,?,?,?,?,?,?)",
             [
@@ -259,7 +210,6 @@ router.get("/get", async (req, res) => {
                 });
             }
 
-            // Add variant only when VARIANT_ID exists
             if (row.VARIANT_ID !== null) {
 
                 const {
@@ -299,26 +249,21 @@ router.get("/get", async (req, res) => {
     } catch (error) {
         console.error("Product Get Error:", error);
 
-        if (res.headersSent) {
-            return;
-        }
-
-        return res.status(401).json({
+        return res.status(500).json({
             status: false,
-            message: error.sqlMessage || "Invalid or expired token"
+            message: error.sqlMessage || "Failed to fetch products"
         });
     }
 });
 
 
-
 // ==========================================
 // DELETE PRODUCT (SOFT DELETE)
 // DELETE /api/products/delete
-// PROTECTED API
+// PUBLIC API
 // ==========================================
 
-router.delete("/delete", authenticateToken, async (req, res) => {
+router.delete("/delete", async (req, res) => {
     try {
         const {
             PRODUCT_ID,
@@ -353,4 +298,4 @@ router.delete("/delete", authenticateToken, async (req, res) => {
     }
 });
 
-module.exports = router; 
+module.exports = router;
