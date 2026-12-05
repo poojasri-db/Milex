@@ -39,10 +39,9 @@ router.post("/insert", authenticateToken, async (req, res) => {
 
         const {
             PRODUCT_ID,
-            SELLER_ID,
+            SELLER_ID = null,
             PRODUCT_VARIANT_ID,
             SIZE = null,
-            CUSTOMER_ID,
             QUANTITY,
             UNIT_PRICE,
             DISCOUNT,
@@ -52,9 +51,7 @@ router.post("/insert", authenticateToken, async (req, res) => {
 
         if (
             !Number.isInteger(Number(PRODUCT_ID)) || Number(PRODUCT_ID) <= 0 ||
-            !Number.isInteger(Number(SELLER_ID)) || Number(SELLER_ID) <= 0 ||
             !Number.isInteger(Number(PRODUCT_VARIANT_ID)) || Number(PRODUCT_VARIANT_ID) <= 0 ||
-            !Number.isInteger(Number(CUSTOMER_ID)) || Number(CUSTOMER_ID) <= 0 ||
             !Number.isInteger(Number(QUANTITY)) || Number(QUANTITY) <= 0 ||
             !Number.isFinite(Number(UNIT_PRICE)) || Number(UNIT_PRICE) < 0 ||
             !Number.isFinite(Number(DISCOUNT)) || Number(DISCOUNT) < 0 ||
@@ -67,19 +64,43 @@ router.post("/insert", authenticateToken, async (req, res) => {
             });
         }
 
+        // SELLER_ID is optional
+        const sellerId =
+            SELLER_ID !== null &&
+            SELLER_ID !== undefined &&
+            String(SELLER_ID).trim() !== "" &&
+            Number(SELLER_ID) > 0
+                ? Number(SELLER_ID)
+                : null;
+
+        if (
+            sellerId !== null &&
+            !Number.isInteger(sellerId)
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid SELLER_ID."
+            });
+        }
+
+        // Get CUSTOMER_ID from authenticated user
+        const CUSTOMER_ID = await getCustomerId(req.user.USER_ID);
+
         const [result] = await db.query(
             "CALL sp_o_shopping_cart_insert(?,?,?,?,?,?,?,?,?,?,?)",
             [
-                PRODUCT_ID,
-                SELLER_ID,
-                PRODUCT_VARIANT_ID,
-                SIZE && String(SIZE).trim() !== "" ? String(SIZE).trim() : null,
-                QUANTITY,
-                UNIT_PRICE,
-                DISCOUNT,
-                TAX,
-                TOTAL_AMOUNT,
-                CUSTOMER_ID,
+                Number(PRODUCT_ID),
+                sellerId,
+                Number(PRODUCT_VARIANT_ID),
+                SIZE && String(SIZE).trim() !== ""
+                    ? String(SIZE).trim()
+                    : null,
+                Number(QUANTITY),
+                Number(UNIT_PRICE),
+                Number(DISCOUNT),
+                Number(TAX),
+                Number(TOTAL_AMOUNT),
+                CUSTOMER_ID || null,
                 req.user.USER_ID
             ]
         );
@@ -123,7 +144,7 @@ router.put("/update", authenticateToken, async (req, res) => {
         const {
             CART_ID,
             PRODUCT_ID,
-            SELLER_ID,
+            SELLER_ID = null,
             PRODUCT_VARIANT_ID,
             SIZE = null,
             QUANTITY,
@@ -136,7 +157,6 @@ router.put("/update", authenticateToken, async (req, res) => {
         if (
             !Number.isInteger(Number(CART_ID)) || Number(CART_ID) <= 0 ||
             !Number.isInteger(Number(PRODUCT_ID)) || Number(PRODUCT_ID) <= 0 ||
-            !Number.isInteger(Number(SELLER_ID)) || Number(SELLER_ID) <= 0 ||
             !Number.isInteger(Number(PRODUCT_VARIANT_ID)) || Number(PRODUCT_VARIANT_ID) <= 0 ||
             !Number.isInteger(Number(QUANTITY)) || Number(QUANTITY) <= 0 ||
             !Number.isFinite(Number(UNIT_PRICE)) || Number(UNIT_PRICE) < 0 ||
@@ -150,31 +170,44 @@ router.put("/update", authenticateToken, async (req, res) => {
             });
         }
 
-        const CUSTOMER_ID = await getCustomerId(req.user.USER_ID);
+        // SELLER_ID is optional
+        const sellerId =
+            SELLER_ID !== null &&
+            SELLER_ID !== undefined &&
+            String(SELLER_ID).trim() !== "" &&
+            Number(SELLER_ID) > 0
+                ? Number(SELLER_ID)
+                : null;
 
-        if (!CUSTOMER_ID) {
-            return res.status(404).json({
+        if (
+            sellerId !== null &&
+            !Number.isInteger(sellerId)
+        ) {
+            return res.status(400).json({
                 success: false,
-                message: "Customer registration not found."
+                message: "Invalid SELLER_ID."
             });
         }
+
+        // CUSTOMER_ID is optional
+        const CUSTOMER_ID = await getCustomerId(req.user.USER_ID);
 
         const [result] = await db.query(
             "CALL sp_o_shopping_cart_update(?,?,?,?,?,?,?,?,?,?,?,?)",
             [
-                CART_ID,
-                PRODUCT_ID,
-                SELLER_ID,
-                PRODUCT_VARIANT_ID,
+                Number(CART_ID),
+                Number(PRODUCT_ID),
+                sellerId,
+                Number(PRODUCT_VARIANT_ID),
                 SIZE && String(SIZE).trim() !== ""
                     ? String(SIZE).trim()
                     : null,
-                CUSTOMER_ID,
-                QUANTITY,
-                UNIT_PRICE,
-                DISCOUNT,
-                TAX,
-                TOTAL_AMOUNT,
+                CUSTOMER_ID || null,
+                Number(QUANTITY),
+                Number(UNIT_PRICE),
+                Number(DISCOUNT),
+                Number(TAX),
+                Number(TOTAL_AMOUNT),
                 req.user.USER_ID
             ]
         );
