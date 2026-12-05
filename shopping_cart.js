@@ -23,6 +23,7 @@ async function getCustomerId(userId) {
 // INSERT SHOPPING CART
 // ==========================================
 
+
 router.post("/insert", authenticateToken, async (req, res) => {
     try {
         const userType = String(req.user.USER_TYPE || "")
@@ -40,7 +41,7 @@ router.post("/insert", authenticateToken, async (req, res) => {
             PRODUCT_ID,
             SELLER_ID,
             PRODUCT_VARIANT_ID,
-            SIZE,
+            SIZE = null,
             CUSTOMER_ID,
             QUANTITY,
             UNIT_PRICE,
@@ -53,7 +54,6 @@ router.post("/insert", authenticateToken, async (req, res) => {
             !Number.isInteger(Number(PRODUCT_ID)) || Number(PRODUCT_ID) <= 0 ||
             !Number.isInteger(Number(SELLER_ID)) || Number(SELLER_ID) <= 0 ||
             !Number.isInteger(Number(PRODUCT_VARIANT_ID)) || Number(PRODUCT_VARIANT_ID) <= 0 ||
-            !SIZE || !String(SIZE).trim() ||
             !Number.isInteger(Number(CUSTOMER_ID)) || Number(CUSTOMER_ID) <= 0 ||
             !Number.isInteger(Number(QUANTITY)) || Number(QUANTITY) <= 0 ||
             !Number.isFinite(Number(UNIT_PRICE)) || Number(UNIT_PRICE) < 0 ||
@@ -73,7 +73,7 @@ router.post("/insert", authenticateToken, async (req, res) => {
                 PRODUCT_ID,
                 SELLER_ID,
                 PRODUCT_VARIANT_ID,
-                SIZE,
+                SIZE && String(SIZE).trim() !== "" ? String(SIZE).trim() : null,
                 QUANTITY,
                 UNIT_PRICE,
                 DISCOUNT,
@@ -101,9 +101,11 @@ router.post("/insert", authenticateToken, async (req, res) => {
 });
 
 
+
 // ==========================================
 // UPDATE SHOPPING CART
 // ==========================================
+
 
 router.put("/update", authenticateToken, async (req, res) => {
     try {
@@ -123,7 +125,7 @@ router.put("/update", authenticateToken, async (req, res) => {
             PRODUCT_ID,
             SELLER_ID,
             PRODUCT_VARIANT_ID,
-            SIZE,
+            SIZE = null,
             QUANTITY,
             UNIT_PRICE,
             DISCOUNT,
@@ -136,7 +138,6 @@ router.put("/update", authenticateToken, async (req, res) => {
             !Number.isInteger(Number(PRODUCT_ID)) || Number(PRODUCT_ID) <= 0 ||
             !Number.isInteger(Number(SELLER_ID)) || Number(SELLER_ID) <= 0 ||
             !Number.isInteger(Number(PRODUCT_VARIANT_ID)) || Number(PRODUCT_VARIANT_ID) <= 0 ||
-            !SIZE || !String(SIZE).trim() ||
             !Number.isInteger(Number(QUANTITY)) || Number(QUANTITY) <= 0 ||
             !Number.isFinite(Number(UNIT_PRICE)) || Number(UNIT_PRICE) < 0 ||
             !Number.isFinite(Number(DISCOUNT)) || Number(DISCOUNT) < 0 ||
@@ -165,7 +166,9 @@ router.put("/update", authenticateToken, async (req, res) => {
                 PRODUCT_ID,
                 SELLER_ID,
                 PRODUCT_VARIANT_ID,
-                SIZE,
+                SIZE && String(SIZE).trim() !== ""
+                    ? String(SIZE).trim()
+                    : null,
                 CUSTOMER_ID,
                 QUANTITY,
                 UNIT_PRICE,
