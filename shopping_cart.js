@@ -40,6 +40,7 @@ router.post("/insert", authenticateToken, async (req, res) => {
             PRODUCT_ID,
             SELLER_ID,
             PRODUCT_VARIANT_ID,
+            SIZE,
             CUSTOMER_ID,
             QUANTITY,
             UNIT_PRICE,
@@ -52,6 +53,7 @@ router.post("/insert", authenticateToken, async (req, res) => {
             !Number.isInteger(Number(PRODUCT_ID)) || Number(PRODUCT_ID) <= 0 ||
             !Number.isInteger(Number(SELLER_ID)) || Number(SELLER_ID) <= 0 ||
             !Number.isInteger(Number(PRODUCT_VARIANT_ID)) || Number(PRODUCT_VARIANT_ID) <= 0 ||
+            !SIZE || !String(SIZE).trim() ||
             !Number.isInteger(Number(CUSTOMER_ID)) || Number(CUSTOMER_ID) <= 0 ||
             !Number.isInteger(Number(QUANTITY)) || Number(QUANTITY) <= 0 ||
             !Number.isFinite(Number(UNIT_PRICE)) || Number(UNIT_PRICE) < 0 ||
@@ -66,11 +68,12 @@ router.post("/insert", authenticateToken, async (req, res) => {
         }
 
         const [result] = await db.query(
-            "CALL sp_o_shopping_cart_insert(?,?,?,?,?,?,?,?,?,?)",
+            "CALL sp_o_shopping_cart_insert(?,?,?,?,?,?,?,?,?,?,?)",
             [
                 PRODUCT_ID,
                 SELLER_ID,
                 PRODUCT_VARIANT_ID,
+                SIZE,
                 QUANTITY,
                 UNIT_PRICE,
                 DISCOUNT,
@@ -98,7 +101,6 @@ router.post("/insert", authenticateToken, async (req, res) => {
 });
 
 
-
 // ==========================================
 // UPDATE SHOPPING CART
 // ==========================================
@@ -121,18 +123,20 @@ router.put("/update", authenticateToken, async (req, res) => {
             PRODUCT_ID,
             SELLER_ID,
             PRODUCT_VARIANT_ID,
+            SIZE,
             QUANTITY,
             UNIT_PRICE,
             DISCOUNT,
             TAX,
             TOTAL_AMOUNT
-        } = req.body;
+        } = req.body || {};
 
         if (
             !Number.isInteger(Number(CART_ID)) || Number(CART_ID) <= 0 ||
             !Number.isInteger(Number(PRODUCT_ID)) || Number(PRODUCT_ID) <= 0 ||
             !Number.isInteger(Number(SELLER_ID)) || Number(SELLER_ID) <= 0 ||
             !Number.isInteger(Number(PRODUCT_VARIANT_ID)) || Number(PRODUCT_VARIANT_ID) <= 0 ||
+            !SIZE || !String(SIZE).trim() ||
             !Number.isInteger(Number(QUANTITY)) || Number(QUANTITY) <= 0 ||
             !Number.isFinite(Number(UNIT_PRICE)) || Number(UNIT_PRICE) < 0 ||
             !Number.isFinite(Number(DISCOUNT)) || Number(DISCOUNT) < 0 ||
@@ -155,12 +159,13 @@ router.put("/update", authenticateToken, async (req, res) => {
         }
 
         const [result] = await db.query(
-            "CALL sp_o_shopping_cart_update(?,?,?,?,?,?,?,?,?,?,?)",
+            "CALL sp_o_shopping_cart_update(?,?,?,?,?,?,?,?,?,?,?,?)",
             [
                 CART_ID,
                 PRODUCT_ID,
                 SELLER_ID,
                 PRODUCT_VARIANT_ID,
+                SIZE,
                 CUSTOMER_ID,
                 QUANTITY,
                 UNIT_PRICE,
@@ -188,7 +193,6 @@ router.put("/update", authenticateToken, async (req, res) => {
 });
 
 
-
 // ==========================================
 // GET SHOPPING CART
 // ==========================================
@@ -201,6 +205,7 @@ router.get("/get", async (req, res) => {
             PRODUCT_ID = -1,
             SELLER_ID = -1,
             PRODUCT_VARIANT_ID = -1,
+            SIZE = "-1",
             CUSTOMER_ID,
             LIMIT = 10,
             OFFSET = 0
@@ -221,12 +226,13 @@ router.get("/get", async (req, res) => {
 
         // CALL STORED PROCEDURE
         const [result] = await db.query(
-            "CALL sp_o_shopping_cart_get(?,?,?,?,?,?,?)",
+            "CALL sp_o_shopping_cart_get(?,?,?,?,?,?,?,?)",
             [
                 Number(CART_ID),
                 Number(PRODUCT_ID),
                 Number(SELLER_ID),
                 Number(PRODUCT_VARIANT_ID),
+                SIZE,
                 Number(CUSTOMER_ID),
                 Number(LIMIT),
                 Number(OFFSET)
@@ -256,8 +262,6 @@ router.get("/get", async (req, res) => {
         });
     }
 });
-
-
 
 // ==========================================
 // DELETE SHOPPING CART
