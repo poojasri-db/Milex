@@ -5,17 +5,11 @@ const db = require("./db");
 const authenticateToken = require("./auth_middleware");
 
 // ==========================================
-// JWT AUTHENTICATION
-// ALL ROUTES REQUIRE VALID TOKEN
-// ==========================================
-router.use(authenticateToken);
-
-
-// ==========================================
 // INSERT PRODUCT VARIANT
 // POST /api/product-variant/insert
+// PROTECTED API
 // ==========================================
-router.post("/insert", async (req, res) => {
+router.post("/insert", authenticateToken, async (req, res) => {
     try {
         const {
             VARIANT_NAME, BARCODE, SIZE, COLOR, MATERIAL, WEIGHT, PRICE,
@@ -59,8 +53,9 @@ router.post("/insert", async (req, res) => {
 // ==========================================
 // UPDATE PRODUCT VARIANT
 // PUT /api/product-variant/update
+// PROTECTED API
 // ==========================================
-router.put("/update", async (req, res) => {
+router.put("/update", authenticateToken, async (req, res) => {
     try {
         const {
             VARIANT_ID, VARIANT_NAME, BARCODE, SIZE, COLOR, MATERIAL, WEIGHT,
@@ -104,6 +99,7 @@ router.put("/update", async (req, res) => {
 // ==========================================
 // GET PRODUCT VARIANT WITH PAGINATION
 // GET /api/product-variant/get
+// PUBLIC API
 // ==========================================
 router.get("/get", async (req, res) => {
     try {
@@ -161,8 +157,9 @@ router.get("/get", async (req, res) => {
 // ==========================================
 // DELETE PRODUCT VARIANT
 // DELETE /api/product-variant/delete
+// PROTECTED API
 // ==========================================
-router.delete("/delete", async (req, res) => {
+router.delete("/delete", authenticateToken, async (req, res) => {
     try {
         const { PRODUCT_ID, VARIANT_ID } = req.body || {};
 
