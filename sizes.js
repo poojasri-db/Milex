@@ -3,41 +3,14 @@ const express = require("express");
 const router = express.Router();
 
 const db = require("./db");
-const authenticateToken = require("./auth_middleware");
-
-// ==========================================
-// ROLE VALIDATION
-// ACCESS: ADMIN, SELLER
-// ==========================================
-
-const validateRole = (req, res) => {
-    const userType = String(req.user.USER_TYPE || "")
-        .trim()
-        .toUpperCase();
-
-    if (!["ADMIN", "SELLER"].includes(userType)) {
-        res.status(403).json({
-            status: "FAILED",
-            message: "Access denied. Admin or Seller only."
-        });
-        return false;
-    }
-
-    return true;
-};
-
 
 // ==========================================
 // GET SIZES
 // GET /api/sizes/get
-// QUERY: SIZE_ID = -1 (ALL) OR SPECIFIC ID
 // ==========================================
 
-router.get("/get", authenticateToken, async (req, res) => {
+router.get("/get", async (req, res) => {
     try {
-
-        if (!validateRole(req, res)) return;
-
         const { SIZE_ID = "-1" } = req.query;
         const sizeId = Number(SIZE_ID);
 
@@ -80,11 +53,8 @@ router.get("/get", authenticateToken, async (req, res) => {
 // POST /api/sizes/insert
 // ==========================================
 
-router.post("/insert", authenticateToken, async (req, res) => {
+router.post("/insert", async (req, res) => {
     try {
-
-        if (!validateRole(req, res)) return;
-
         const { SIZE_NAME } = req.body;
 
         if (
@@ -104,7 +74,7 @@ router.post("/insert", authenticateToken, async (req, res) => {
             });
         }
 
-        const CREATED_BY = req.user.USER_ID || req.user.sub;
+        const CREATED_BY = null;
 
         const [result] = await db.query(
             "CALL sp_m_sizes_insert(?, ?)",
@@ -136,11 +106,8 @@ router.post("/insert", authenticateToken, async (req, res) => {
 // PUT /api/sizes/update
 // ==========================================
 
-router.put("/update", authenticateToken, async (req, res) => {
+router.put("/update", async (req, res) => {
     try {
-
-        if (!validateRole(req, res)) return;
-
         const { SIZE_ID, SIZE_NAME } = req.body;
 
         if (
@@ -170,7 +137,7 @@ router.put("/update", authenticateToken, async (req, res) => {
             });
         }
 
-        const UPDATED_BY = req.user.USER_ID || req.user.sub;
+        const UPDATED_BY = null;
 
         const [result] = await db.query(
             "CALL sp_m_sizes_update(?, ?, ?)",
@@ -203,11 +170,8 @@ router.put("/update", authenticateToken, async (req, res) => {
 // DELETE /api/sizes/delete
 // ==========================================
 
-router.delete("/delete", authenticateToken, async (req, res) => {
+router.delete("/delete", async (req, res) => {
     try {
-
-        if (!validateRole(req, res)) return;
-
         const { SIZE_ID } = req.body;
 
         if (

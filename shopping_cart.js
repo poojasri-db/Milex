@@ -24,6 +24,10 @@ async function getCustomerId(userId) {
 // ==========================================
 
 
+// ==========================================
+// INSERT SHOPPING CART
+// ==========================================
+
 router.post("/insert", authenticateToken, async (req, res) => {
     try {
         const userType = String(req.user.USER_TYPE || "")
@@ -40,7 +44,7 @@ router.post("/insert", authenticateToken, async (req, res) => {
         const {
             PRODUCT_ID,
             SELLER_ID = null,
-            PRODUCT_VARIANT_ID,
+            PRODUCT_VARIANT_ID = null,
             SIZE = null,
             QUANTITY,
             UNIT_PRICE,
@@ -51,7 +55,6 @@ router.post("/insert", authenticateToken, async (req, res) => {
 
         if (
             !Number.isInteger(Number(PRODUCT_ID)) || Number(PRODUCT_ID) <= 0 ||
-            !Number.isInteger(Number(PRODUCT_VARIANT_ID)) || Number(PRODUCT_VARIANT_ID) <= 0 ||
             !Number.isInteger(Number(QUANTITY)) || Number(QUANTITY) <= 0 ||
             !Number.isFinite(Number(UNIT_PRICE)) || Number(UNIT_PRICE) < 0 ||
             !Number.isFinite(Number(DISCOUNT)) || Number(DISCOUNT) < 0 ||
@@ -64,18 +67,17 @@ router.post("/insert", authenticateToken, async (req, res) => {
             });
         }
 
-        // SELLER_ID is optional
+        // SELLER_ID OPTIONAL
         const sellerId =
             SELLER_ID !== null &&
             SELLER_ID !== undefined &&
-            String(SELLER_ID).trim() !== "" &&
-            Number(SELLER_ID) > 0
+            String(SELLER_ID).trim() !== ""
                 ? Number(SELLER_ID)
                 : null;
 
         if (
             sellerId !== null &&
-            !Number.isInteger(sellerId)
+            (!Number.isSafeInteger(sellerId) || sellerId <= 0)
         ) {
             return res.status(400).json({
                 success: false,
@@ -83,7 +85,25 @@ router.post("/insert", authenticateToken, async (req, res) => {
             });
         }
 
-        // Get CUSTOMER_ID from authenticated user
+        // PRODUCT_VARIANT_ID OPTIONAL
+        const variantId =
+            PRODUCT_VARIANT_ID !== null &&
+            PRODUCT_VARIANT_ID !== undefined &&
+            String(PRODUCT_VARIANT_ID).trim() !== ""
+                ? Number(PRODUCT_VARIANT_ID)
+                : null;
+
+        if (
+            variantId !== null &&
+            (!Number.isSafeInteger(variantId) || variantId <= 0)
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid PRODUCT_VARIANT_ID."
+            });
+        }
+
+        // GET CUSTOMER_ID FROM LOGIN
         const CUSTOMER_ID = await getCustomerId(req.user.USER_ID);
 
         const [result] = await db.query(
@@ -91,7 +111,7 @@ router.post("/insert", authenticateToken, async (req, res) => {
             [
                 Number(PRODUCT_ID),
                 sellerId,
-                Number(PRODUCT_VARIANT_ID),
+                variantId,
                 SIZE && String(SIZE).trim() !== ""
                     ? String(SIZE).trim()
                     : null,
@@ -122,11 +142,9 @@ router.post("/insert", authenticateToken, async (req, res) => {
 });
 
 
-
 // ==========================================
 // UPDATE SHOPPING CART
 // ==========================================
-
 
 router.put("/update", authenticateToken, async (req, res) => {
     try {
@@ -145,7 +163,7 @@ router.put("/update", authenticateToken, async (req, res) => {
             CART_ID,
             PRODUCT_ID,
             SELLER_ID = null,
-            PRODUCT_VARIANT_ID,
+            PRODUCT_VARIANT_ID = null,
             SIZE = null,
             QUANTITY,
             UNIT_PRICE,
@@ -157,7 +175,6 @@ router.put("/update", authenticateToken, async (req, res) => {
         if (
             !Number.isInteger(Number(CART_ID)) || Number(CART_ID) <= 0 ||
             !Number.isInteger(Number(PRODUCT_ID)) || Number(PRODUCT_ID) <= 0 ||
-            !Number.isInteger(Number(PRODUCT_VARIANT_ID)) || Number(PRODUCT_VARIANT_ID) <= 0 ||
             !Number.isInteger(Number(QUANTITY)) || Number(QUANTITY) <= 0 ||
             !Number.isFinite(Number(UNIT_PRICE)) || Number(UNIT_PRICE) < 0 ||
             !Number.isFinite(Number(DISCOUNT)) || Number(DISCOUNT) < 0 ||
@@ -170,18 +187,17 @@ router.put("/update", authenticateToken, async (req, res) => {
             });
         }
 
-        // SELLER_ID is optional
+        // SELLER_ID OPTIONAL
         const sellerId =
             SELLER_ID !== null &&
             SELLER_ID !== undefined &&
-            String(SELLER_ID).trim() !== "" &&
-            Number(SELLER_ID) > 0
+            String(SELLER_ID).trim() !== ""
                 ? Number(SELLER_ID)
                 : null;
 
         if (
             sellerId !== null &&
-            !Number.isInteger(sellerId)
+            (!Number.isSafeInteger(sellerId) || sellerId <= 0)
         ) {
             return res.status(400).json({
                 success: false,
@@ -189,7 +205,25 @@ router.put("/update", authenticateToken, async (req, res) => {
             });
         }
 
-        // CUSTOMER_ID is optional
+        // PRODUCT_VARIANT_ID OPTIONAL
+        const variantId =
+            PRODUCT_VARIANT_ID !== null &&
+            PRODUCT_VARIANT_ID !== undefined &&
+            String(PRODUCT_VARIANT_ID).trim() !== ""
+                ? Number(PRODUCT_VARIANT_ID)
+                : null;
+
+        if (
+            variantId !== null &&
+            (!Number.isSafeInteger(variantId) || variantId <= 0)
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid PRODUCT_VARIANT_ID."
+            });
+        }
+
+        // GET CUSTOMER_ID FROM LOGIN
         const CUSTOMER_ID = await getCustomerId(req.user.USER_ID);
 
         const [result] = await db.query(
@@ -198,7 +232,7 @@ router.put("/update", authenticateToken, async (req, res) => {
                 Number(CART_ID),
                 Number(PRODUCT_ID),
                 sellerId,
-                Number(PRODUCT_VARIANT_ID),
+                variantId,
                 SIZE && String(SIZE).trim() !== ""
                     ? String(SIZE).trim()
                     : null,
