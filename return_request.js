@@ -57,7 +57,6 @@ const adminOnly = (req, res) => {
 
 
 
-
 router.post("/", authenticateToken, async (req, res) => {
     try {
         const {
@@ -75,6 +74,15 @@ router.post("/", authenticateToken, async (req, res) => {
 
         const CREATED_BY = req.user.USER_ID || req.user.sub;
 
+        // VARIANT_ID IS OPTIONAL
+        const OPTIONAL_VARIANT_ID =
+            VARIANT_ID === undefined ||
+            VARIANT_ID === null ||
+            VARIANT_ID === "" ||
+            Number(VARIANT_ID) <= 0
+                ? null
+                : Number(VARIANT_ID);
+
         const [result] = await db.query(
             `CALL sp_o_return_requests_insert(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
@@ -85,7 +93,7 @@ router.post("/", authenticateToken, async (req, res) => {
                 RETURN_OPTION,
                 REFUND_METHOD || null,
                 PRODUCT_ID,
-                VARIANT_ID,
+                OPTIONAL_VARIANT_ID,
                 SELLER_ID,
                 PICKUP_ADDRESS_ID,
                 CREATED_BY
@@ -118,7 +126,6 @@ router.post("/", authenticateToken, async (req, res) => {
         });
     }
 });
-
 
 
 
