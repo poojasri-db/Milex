@@ -353,39 +353,67 @@ router.delete("/delete", authenticateToken, async (req, res) => {
         const {
             CART_ID,
             PRODUCT_ID,
-            SELLER_ID,
-            PRODUCT_VARIANT_ID
-        } = req.body;
+            SELLER_ID = null,
+            PRODUCT_VARIANT_ID = null
+        } = req.body || {};
 
         if (
             !Number.isInteger(Number(CART_ID)) || Number(CART_ID) <= 0 ||
-            !Number.isInteger(Number(PRODUCT_ID)) || Number(PRODUCT_ID) <= 0 ||
-            !Number.isInteger(Number(SELLER_ID)) || Number(SELLER_ID) <= 0 ||
-            !Number.isInteger(Number(PRODUCT_VARIANT_ID)) || Number(PRODUCT_VARIANT_ID) <= 0
+            !Number.isInteger(Number(PRODUCT_ID)) || Number(PRODUCT_ID) <= 0
         ) {
             return res.status(400).json({
                 success: false,
-                message: "Valid CART_ID, PRODUCT_ID, SELLER_ID and PRODUCT_VARIANT_ID are required."
+                message: "Valid CART_ID and PRODUCT_ID are required."
             });
         }
 
-        const CUSTOMER_ID = await getCustomerId(req.user.USER_ID);
+        // SELLER_ID OPTIONAL
+        const sellerId =
+            SELLER_ID !== null &&
+            SELLER_ID !== undefined &&
+            String(SELLER_ID).trim() !== ""
+                ? Number(SELLER_ID)
+                : null;
 
-        if (!CUSTOMER_ID) {
-            return res.status(404).json({
+        if (
+            sellerId !== null &&
+            (!Number.isSafeInteger(sellerId) || sellerId <= 0)
+        ) {
+            return res.status(400).json({
                 success: false,
-                message: "Customer registration not found."
+                message: "Invalid SELLER_ID."
             });
         }
+
+        // PRODUCT_VARIANT_ID OPTIONAL
+        const variantId =
+            PRODUCT_VARIANT_ID !== null &&
+            PRODUCT_VARIANT_ID !== undefined &&
+            String(PRODUCT_VARIANT_ID).trim() !== ""
+                ? Number(PRODUCT_VARIANT_ID)
+                : null;
+
+        if (
+            variantId !== null &&
+            (!Number.isSafeInteger(variantId) || variantId <= 0)
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid PRODUCT_VARIANT_ID."
+            });
+        }
+
+        // GET CUSTOMER_ID FROM LOGIN
+        const CUSTOMER_ID = await getCustomerId(req.user.USER_ID);
 
         const [result] = await db.query(
             "CALL sp_o_shopping_cart_delete(?,?,?,?,?)",
             [
-                CART_ID,
-                PRODUCT_ID,
-                SELLER_ID,
-                PRODUCT_VARIANT_ID,
-                CUSTOMER_ID
+                Number(CART_ID),
+                Number(PRODUCT_ID),
+                sellerId,
+                variantId,
+                CUSTOMER_ID || null
             ]
         );
 
@@ -404,5 +432,6 @@ router.delete("/delete", authenticateToken, async (req, res) => {
         });
     }
 });
+
 
 module.exports = router;
