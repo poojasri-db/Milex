@@ -86,6 +86,7 @@ const adminsubcat = require("./adminsubcat");
 const banner = require("./banner");
 const charts = require("./charts");
 const support = require("./support");
+const media = require("./media");
 
 
 // ==========================================
@@ -151,6 +152,7 @@ app.use("/api/adminsubcat", adminsubcat);
 app.use("/api/banner", banner);
 app.use("/api/charts", charts);
 app.use("/api/support", support);
+app.use("/api/media", media);
 
 
 // ==========================================
