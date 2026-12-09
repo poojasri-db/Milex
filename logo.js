@@ -328,7 +328,6 @@ router.get(
 // 3. UPDATE ORGANIZATION LOGO
 // PUT /api/logo/update/:id
 // ==========================================
-
 router.put(
     "/update/:id",
     authenticateToken,
@@ -338,9 +337,11 @@ router.put(
         let uploadedKey = null;
 
         try {
-
             const userId = getUserId(req);
             const logoId = Number(req.params.id);
+            const status = req.body.status !== undefined
+                ? Number(req.body.status)
+                : 1;
 
             if (!userId) {
                 return res.status(401).json({
@@ -356,6 +357,13 @@ router.put(
                 });
             }
 
+            if (![0, 1].includes(status)) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Status must be 0 or 1"
+                });
+            }
+
             if (!req.file) {
                 return res.status(400).json({
                     success: false,
@@ -364,13 +372,9 @@ router.put(
             }
 
             // Get existing active logo
-
             const existingRows = await getProcedureRows(
                 "SP_ORGANIZATION_LOGO_GET",
-                [
-                    logoId,
-                    1
-                ]
+                [logoId, 1]
             );
 
             if (existingRows.length === 0) {
@@ -383,28 +387,23 @@ router.put(
             const oldLogoKey = existingRows[0].LOGO;
 
             // Upload new logo to S3
-
             uploadedKey = await uploadLogoToS3(req.file);
 
-            // Update database
-
+            // Update database with logo and status
             await getProcedureRows(
                 "SP_ORGANIZATION_LOGO_UPDATE",
                 [
                     logoId,
                     uploadedKey,
-                    userId
+                    userId,
+                    status
                 ]
             );
 
             // Delete old image after successful database update
-
             try {
-
                 await deleteLogoFromS3(oldLogoKey);
-
             } catch (s3Error) {
-
                 console.error(
                     "Old organization logo deletion error:",
                     s3Error.message
@@ -419,19 +418,22 @@ router.put(
                 data: {
                     ORG_LOGO_ID: logoId,
                     LOGO: uploadedKey,
-                    LOGO_URL: imageUrl
+                    LOGO_URL: imageUrl,
+                    STATUS: status
                 }
             });
 
         } catch (error) {
 
             // Cleanup newly uploaded image if update fails
-
             if (uploadedKey) {
                 try {
                     await deleteLogoFromS3(uploadedKey);
                 } catch (s3Error) {
-                    console.error("S3 cleanup error:", s3Error.message);
+                    console.error(
+                        "S3 cleanup error:",
+                        s3Error.message
+                    );
                 }
             }
 
