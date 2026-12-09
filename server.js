@@ -87,6 +87,7 @@ const banner = require("./banner");
 const charts = require("./charts");
 const support = require("./support");
 const logo = require("./logo");
+const gstin = require("./gstin");
 
 
 // ==========================================
@@ -153,6 +154,7 @@ app.use("/api/banner", banner);
 app.use("/api/charts", charts);
 app.use("/api/support", support);
 app.use("/api/logo", logo);
+app.use("/api/gstin", gstin);
 
 
 // ==========================================

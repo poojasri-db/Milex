@@ -3,7 +3,6 @@ const express = require("express");
 const router = express.Router();
 
 const db = require("./db");
-const authenticateToken = require("./auth_middleware");
 
 const multer = require("multer");
 const path = require("path");
@@ -18,7 +17,7 @@ const {
 const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 
 // ==========================================
-// EXISTING S3 CONFIGURATION
+// S3 CONFIGURATION
 // ==========================================
 
 const s3 = require("./s3");
@@ -79,10 +78,10 @@ async function getProcedureRows(procedure, params = []) {
     return extractProcedureRows(result);
 }
 
-// Get authenticated user ID
+// Get USER_ID from request body
 
 function getUserId(req) {
-    return req.user?.USER_ID || req.user?.user_id;
+    return Number(req.body.USER_ID);
 }
 
 // Validate ID
@@ -160,7 +159,6 @@ async function deleteLogoFromS3(imageKey) {
 
 router.post(
     "/insert",
-    authenticateToken,
     upload.single("logo"),
     async (req, res) => {
 
@@ -170,10 +168,10 @@ router.post(
 
             const userId = getUserId(req);
 
-            if (!userId) {
-                return res.status(401).json({
+            if (!Number.isInteger(userId) || userId <= 0) {
+                return res.status(400).json({
                     success: false,
-                    message: "User ID not found in token"
+                    message: "Valid USER_ID is required"
                 });
             }
 
@@ -240,10 +238,8 @@ router.post(
 // GET /api/logo/get?id=1&status=1
 // ==========================================
 
-
 router.get(
     "/get",
-    authenticateToken,
     async (req, res) => {
 
         try {
@@ -274,7 +270,7 @@ router.get(
 
             // Validate STATUS (-1 = ALL, 0 = INACTIVE, 1 = ACTIVE)
 
-            if (![ -1, 0, 1 ].includes(logoStatus)) {
+            if (![-1, 0, 1].includes(logoStatus)) {
                 return res.status(400).json({
                     success: false,
                     message: "Status must be -1, 0 or 1"
@@ -284,7 +280,7 @@ router.get(
             // Execute GET procedure
 
             const rows = await getProcedureRows(
-                "sp_organization_logo_get",
+                "SP_ORGANIZATION_LOGO_GET",
                 [
                     logoId,
                     logoStatus
@@ -328,25 +324,27 @@ router.get(
 // 3. UPDATE ORGANIZATION LOGO
 // PUT /api/logo/update/:id
 // ==========================================
+
 router.put(
     "/update/:id",
-    authenticateToken,
     upload.single("logo"),
     async (req, res) => {
 
         let uploadedKey = null;
 
         try {
+
             const userId = getUserId(req);
             const logoId = Number(req.params.id);
+
             const status = req.body.status !== undefined
                 ? Number(req.body.status)
                 : 1;
 
-            if (!userId) {
-                return res.status(401).json({
+            if (!Number.isInteger(userId) || userId <= 0) {
+                return res.status(400).json({
                     success: false,
-                    message: "User ID not found in token"
+                    message: "Valid USER_ID is required"
                 });
             }
 
@@ -371,7 +369,8 @@ router.put(
                 });
             }
 
-            // Get existing active logo
+            // Get existing logo
+
             const existingRows = await getProcedureRows(
                 "SP_ORGANIZATION_LOGO_GET",
                 [logoId, -1]
@@ -380,16 +379,18 @@ router.put(
             if (existingRows.length === 0) {
                 return res.status(404).json({
                     success: false,
-                    message: "Active organization logo not found"
+                    message: "Organization logo not found"
                 });
             }
 
             const oldLogoKey = existingRows[0].LOGO;
 
             // Upload new logo to S3
+
             uploadedKey = await uploadLogoToS3(req.file);
 
-            // Update database with logo and status
+            // Update database
+
             await getProcedureRows(
                 "SP_ORGANIZATION_LOGO_UPDATE",
                 [
@@ -401,6 +402,7 @@ router.put(
             );
 
             // Delete old image after successful database update
+
             try {
                 await deleteLogoFromS3(oldLogoKey);
             } catch (s3Error) {
@@ -426,6 +428,7 @@ router.put(
         } catch (error) {
 
             // Cleanup newly uploaded image if update fails
+
             if (uploadedKey) {
                 try {
                     await deleteLogoFromS3(uploadedKey);
@@ -455,7 +458,6 @@ router.put(
 
 router.delete(
     "/delete/:id",
-    authenticateToken,
     async (req, res) => {
 
         try {
@@ -463,10 +465,10 @@ router.delete(
             const userId = getUserId(req);
             const logoId = Number(req.params.id);
 
-            if (!userId) {
-                return res.status(401).json({
+            if (!Number.isInteger(userId) || userId <= 0) {
+                return res.status(400).json({
                     success: false,
-                    message: "User ID not found in token"
+                    message: "Valid USER_ID is required"
                 });
             }
 
