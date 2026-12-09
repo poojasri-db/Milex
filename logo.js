@@ -374,7 +374,7 @@ router.put(
             // Get existing active logo
             const existingRows = await getProcedureRows(
                 "SP_ORGANIZATION_LOGO_GET",
-                [logoId, 1]
+                [logoId, -1]
             );
 
             if (existingRows.length === 0) {
