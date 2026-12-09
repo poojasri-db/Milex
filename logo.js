@@ -240,6 +240,7 @@ router.post(
 // GET /api/logo/get?id=1&status=1
 // ==========================================
 
+
 router.get(
     "/get",
     authenticateToken,
@@ -249,19 +250,21 @@ router.get(
 
             const { id, status } = req.query;
 
+            // Default -1 means ALL
+
             const logoId = id !== undefined && id !== ""
                 ? Number(id)
-                : null;
+                : -1;
 
             const logoStatus = status !== undefined && status !== ""
                 ? Number(status)
-                : null;
+                : -1;
 
-            // Validate ID
+            // Validate ID (-1 means ALL)
 
             if (
-                logoId !== null &&
-                (!Number.isInteger(logoId) || logoId <= 0)
+                !Number.isInteger(logoId) ||
+                (logoId !== -1 && logoId <= 0)
             ) {
                 return res.status(400).json({
                     success: false,
@@ -269,29 +272,26 @@ router.get(
                 });
             }
 
-            // Validate status
+            // Validate STATUS (-1 = ALL, 0 = INACTIVE, 1 = ACTIVE)
 
-            if (
-                logoStatus !== null &&
-                ![0, 1].includes(logoStatus)
-            ) {
+            if (![ -1, 0, 1 ].includes(logoStatus)) {
                 return res.status(400).json({
                     success: false,
-                    message: "Status must be 0 or 1"
+                    message: "Status must be -1, 0 or 1"
                 });
             }
 
             // Execute GET procedure
 
             const rows = await getProcedureRows(
-                "SP_ORGANIZATION_LOGO_GET",
+                "sp_organization_logo_get",
                 [
                     logoId,
                     logoStatus
                 ]
             );
 
-            // Generate signed URLs
+            // Generate signed S3 URLs
 
             const data = await Promise.all(
                 rows.map(async (item) => {
@@ -318,7 +318,7 @@ router.get(
 
             return res.status(500).json({
                 success: false,
-                message: error.message
+                message: error.sqlMessage || error.message
             });
         }
     }
