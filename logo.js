@@ -10,49 +10,48 @@ const path = require("path");
 const crypto = require("crypto");
 
 const {
-    S3Client,
     PutObjectCommand,
+    GetObjectCommand,
     DeleteObjectCommand
 } = require("@aws-sdk/client-s3");
 
+const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
+
 // ==========================================
-// AWS S3 CONFIGURATION
+// EXISTING S3 CONFIGURATION
 // ==========================================
 
-const s3 = new S3Client({
-    region: process.env.AWS_REGION,
-    credentials: {
-        accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-        secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY
-    }
-});
+const s3 = require("./s3");
 
-const BUCKET = process.env.AWS_S3_BUCKET;
+const BUCKET = process.env.AWS_S3_BUCKET || "shiftfills";
+const REGION = process.env.AWS_REGION || "ap-south-1";
+
+const LOGO_FOLDER = "organization-logo";
 
 // ==========================================
 // MULTER CONFIGURATION
 // ==========================================
 
-const storage = multer.memoryStorage();
-
 const upload = multer({
-    storage,
+    storage: multer.memoryStorage(),
     limits: {
         fileSize: 5 * 1024 * 1024
     },
     fileFilter: (req, file, cb) => {
-        const allowed = [
+
+        const allowedTypes = [
             "image/jpeg",
             "image/png",
-            "image/webp",
-            "image/svg+xml"
+            "image/webp"
         ];
 
-        if (allowed.includes(file.mimetype)) {
-            cb(null, true);
-        } else {
-            cb(new Error("Only JPG, PNG, WEBP and SVG images are allowed"));
+        if (!allowedTypes.includes(file.mimetype)) {
+            return cb(
+                new Error("Only JPG, PNG and WEBP images are allowed")
+            );
         }
+
+        cb(null, true);
     }
 });
 
@@ -60,13 +59,18 @@ const upload = multer({
 // COMMON FUNCTIONS
 // ==========================================
 
+// Extract stored procedure result
+
 function extractProcedureRows(result) {
     return Array.isArray(result?.[0])
         ? result[0]
         : [];
 }
 
+// Execute stored procedure
+
 async function getProcedureRows(procedure, params = []) {
+
     const [result] = await db.query(
         `CALL ${procedure}(${params.map(() => "?").join(",")})`,
         params
@@ -75,62 +79,83 @@ async function getProcedureRows(procedure, params = []) {
     return extractProcedureRows(result);
 }
 
-// ==========================================
-// UPLOAD IMAGE TO S3
-// ==========================================
-
-async function uploadToS3(file) {
-
-    const extension = path.extname(file.originalname).toLowerCase();
-
-    const fileName = `organization-logo/${crypto.randomUUID()}${extension}`;
-
-    await s3.send(new PutObjectCommand({
-        Bucket: BUCKET,
-        Key: fileName,
-        Body: file.buffer,
-        ContentType: file.mimetype
-    }));
-
-    return `https://${BUCKET}.s3.${process.env.AWS_REGION}.amazonaws.com/${fileName}`;
-}
-
-// ==========================================
-// DELETE IMAGE FROM S3
-// ==========================================
-
-function getS3KeyFromUrl(imageUrl) {
-
-    const parsedUrl = new URL(imageUrl);
-
-    return decodeURIComponent(
-        parsedUrl.pathname.substring(1)
-    );
-}
-
-async function deleteFromS3(imageUrl) {
-
-    if (!imageUrl) return;
-
-    const key = getS3KeyFromUrl(imageUrl);
-
-    await s3.send(new DeleteObjectCommand({
-        Bucket: BUCKET,
-        Key: key
-    }));
-}
-
-// ==========================================
-// GET USER ID
-// ==========================================
+// Get authenticated user ID
 
 function getUserId(req) {
     return req.user?.USER_ID || req.user?.user_id;
 }
 
+// Validate ID
+
+function validateId(id) {
+    return Number.isInteger(Number(id)) && Number(id) > 0;
+}
+
+// ==========================================
+// UPLOAD LOGO TO S3
+// ==========================================
+
+async function uploadLogoToS3(file) {
+
+    const extension = path.extname(file.originalname).toLowerCase();
+
+    const fileName = `${crypto.randomUUID()}${extension}`;
+
+    const imageKey = `${LOGO_FOLDER}/${fileName}`;
+
+    await s3.send(
+        new PutObjectCommand({
+            Bucket: BUCKET,
+            Key: imageKey,
+            Body: file.buffer,
+            ContentType: file.mimetype
+        })
+    );
+
+    return imageKey;
+}
+
+// ==========================================
+// GENERATE SIGNED IMAGE URL
+// ==========================================
+
+async function generateLogoUrl(imageKey) {
+
+    if (!imageKey) {
+        return null;
+    }
+
+    const command = new GetObjectCommand({
+        Bucket: BUCKET,
+        Key: imageKey
+    });
+
+    return await getSignedUrl(s3, command, {
+        expiresIn: 3600
+    });
+}
+
+// ==========================================
+// DELETE LOGO FROM S3
+// ==========================================
+
+async function deleteLogoFromS3(imageKey) {
+
+    if (!imageKey) {
+        return;
+    }
+
+    await s3.send(
+        new DeleteObjectCommand({
+            Bucket: BUCKET,
+            Key: imageKey
+        })
+    );
+}
+
 // ==========================================
 // 1. INSERT ORGANIZATION LOGO
-// POST /api/organization-logo/insert
+// POST /api/logo/insert
 // ==========================================
 
 router.post(
@@ -139,7 +164,7 @@ router.post(
     upload.single("logo"),
     async (req, res) => {
 
-        let uploadedUrl = null;
+        let uploadedKey = null;
 
         try {
 
@@ -159,27 +184,39 @@ router.post(
                 });
             }
 
-            uploadedUrl = await uploadToS3(req.file);
+            // Upload to S3
+
+            uploadedKey = await uploadLogoToS3(req.file);
+
+            // Insert into database
 
             const rows = await getProcedureRows(
                 "SP_ORGANIZATION_LOGO_INSERT",
-                [uploadedUrl, userId]
+                [
+                    uploadedKey,
+                    userId
+                ]
             );
 
-            res.status(201).json({
+            const imageUrl = await generateLogoUrl(uploadedKey);
+
+            return res.status(201).json({
                 success: true,
                 message: "Organization logo inserted successfully",
                 data: {
                     ORG_LOGO_ID: rows[0]?.ORG_LOGO_ID,
-                    LOGO: uploadedUrl
+                    LOGO: uploadedKey,
+                    LOGO_URL: imageUrl
                 }
             });
 
         } catch (error) {
 
-            if (uploadedUrl) {
+            // Remove uploaded S3 file if database insertion fails
+
+            if (uploadedKey) {
                 try {
-                    await deleteFromS3(uploadedUrl);
+                    await deleteLogoFromS3(uploadedKey);
                 } catch (s3Error) {
                     console.error("S3 cleanup error:", s3Error.message);
                 }
@@ -187,7 +224,7 @@ router.post(
 
             console.error("Organization logo insert error:", error);
 
-            res.status(500).json({
+            return res.status(500).json({
                 success: false,
                 message: error.sqlMessage || error.message
             });
@@ -197,10 +234,10 @@ router.post(
 
 // ==========================================
 // 2. GET ORGANIZATION LOGO
-// GET /api/organization-logo/get
-// GET /api/organization-logo/get?id=1
-// GET /api/organization-logo/get?status=1
-// GET /api/organization-logo/get?id=1&status=1
+// GET /api/logo/get
+// GET /api/logo/get?id=1
+// GET /api/logo/get?status=1
+// GET /api/logo/get?id=1&status=1
 // ==========================================
 
 router.get(
@@ -212,44 +249,74 @@ router.get(
 
             const { id, status } = req.query;
 
-            const logoId = id ? Number(id) : null;
+            const logoId = id !== undefined && id !== ""
+                ? Number(id)
+                : null;
+
             const logoStatus = status !== undefined && status !== ""
                 ? Number(status)
                 : null;
 
-            if (logoId !== null &&
-                (!Number.isInteger(logoId) || logoId <= 0)) {
+            // Validate ID
+
+            if (
+                logoId !== null &&
+                (!Number.isInteger(logoId) || logoId <= 0)
+            ) {
                 return res.status(400).json({
                     success: false,
                     message: "Invalid organization logo ID"
                 });
             }
 
-            if (logoStatus !== null &&
-                ![0, 1].includes(logoStatus)) {
+            // Validate status
+
+            if (
+                logoStatus !== null &&
+                ![0, 1].includes(logoStatus)
+            ) {
                 return res.status(400).json({
                     success: false,
                     message: "Status must be 0 or 1"
                 });
             }
 
+            // Execute GET procedure
+
             const rows = await getProcedureRows(
                 "SP_ORGANIZATION_LOGO_GET",
-                [logoId, logoStatus]
+                [
+                    logoId,
+                    logoStatus
+                ]
             );
 
-            res.status(200).json({
+            // Generate signed URLs
+
+            const data = await Promise.all(
+                rows.map(async (item) => {
+
+                    const imageUrl = await generateLogoUrl(item.LOGO);
+
+                    return {
+                        ...item,
+                        LOGO_URL: imageUrl
+                    };
+                })
+            );
+
+            return res.status(200).json({
                 success: true,
                 message: "Organization logo fetched successfully",
-                count: rows.length,
-                data: rows
+                count: data.length,
+                data: data
             });
 
         } catch (error) {
 
             console.error("Organization logo get error:", error);
 
-            res.status(500).json({
+            return res.status(500).json({
                 success: false,
                 message: error.message
             });
@@ -259,7 +326,7 @@ router.get(
 
 // ==========================================
 // 3. UPDATE ORGANIZATION LOGO
-// PUT /api/organization-logo/update/:id
+// PUT /api/logo/update/:id
 // ==========================================
 
 router.put(
@@ -268,7 +335,7 @@ router.put(
     upload.single("logo"),
     async (req, res) => {
 
-        let uploadedUrl = null;
+        let uploadedKey = null;
 
         try {
 
@@ -282,7 +349,7 @@ router.put(
                 });
             }
 
-            if (!Number.isInteger(logoId) || logoId <= 0) {
+            if (!validateId(logoId)) {
                 return res.status(400).json({
                     success: false,
                     message: "Invalid organization logo ID"
@@ -296,51 +363,73 @@ router.put(
                 });
             }
 
-            // Get existing logo
+            // Get existing active logo
+
             const existingRows = await getProcedureRows(
                 "SP_ORGANIZATION_LOGO_GET",
-                [logoId, 1]
+                [
+                    logoId,
+                    1
+                ]
             );
 
-            if (!existingRows.length) {
+            if (existingRows.length === 0) {
                 return res.status(404).json({
                     success: false,
                     message: "Active organization logo not found"
                 });
             }
 
-            const oldLogo = existingRows[0].LOGO;
+            const oldLogoKey = existingRows[0].LOGO;
 
-            // Upload new logo
-            uploadedUrl = await uploadToS3(req.file);
+            // Upload new logo to S3
+
+            uploadedKey = await uploadLogoToS3(req.file);
 
             // Update database
+
             await getProcedureRows(
                 "SP_ORGANIZATION_LOGO_UPDATE",
-                [logoId, uploadedUrl, userId]
+                [
+                    logoId,
+                    uploadedKey,
+                    userId
+                ]
             );
 
-            // Delete old logo only after successful DB update
+            // Delete old image after successful database update
+
             try {
-                await deleteFromS3(oldLogo);
+
+                await deleteLogoFromS3(oldLogoKey);
+
             } catch (s3Error) {
-                console.error("Old logo cleanup error:", s3Error.message);
+
+                console.error(
+                    "Old organization logo deletion error:",
+                    s3Error.message
+                );
             }
 
-            res.status(200).json({
+            const imageUrl = await generateLogoUrl(uploadedKey);
+
+            return res.status(200).json({
                 success: true,
                 message: "Organization logo updated successfully",
                 data: {
                     ORG_LOGO_ID: logoId,
-                    LOGO: uploadedUrl
+                    LOGO: uploadedKey,
+                    LOGO_URL: imageUrl
                 }
             });
 
         } catch (error) {
 
-            if (uploadedUrl) {
+            // Cleanup newly uploaded image if update fails
+
+            if (uploadedKey) {
                 try {
-                    await deleteFromS3(uploadedUrl);
+                    await deleteLogoFromS3(uploadedKey);
                 } catch (s3Error) {
                     console.error("S3 cleanup error:", s3Error.message);
                 }
@@ -348,7 +437,7 @@ router.put(
 
             console.error("Organization logo update error:", error);
 
-            res.status(500).json({
+            return res.status(500).json({
                 success: false,
                 message: error.sqlMessage || error.message
             });
@@ -358,7 +447,7 @@ router.put(
 
 // ==========================================
 // 4. DELETE ORGANIZATION LOGO
-// DELETE /api/organization-logo/delete/:id
+// DELETE /api/logo/delete/:id
 // SOFT DELETE
 // ==========================================
 
@@ -379,19 +468,24 @@ router.delete(
                 });
             }
 
-            if (!Number.isInteger(logoId) || logoId <= 0) {
+            if (!validateId(logoId)) {
                 return res.status(400).json({
                     success: false,
                     message: "Invalid organization logo ID"
                 });
             }
 
+            // Execute soft delete procedure
+
             await getProcedureRows(
                 "SP_ORGANIZATION_LOGO_DELETE",
-                [logoId, userId]
+                [
+                    logoId,
+                    userId
+                ]
             );
 
-            res.status(200).json({
+            return res.status(200).json({
                 success: true,
                 message: "Organization logo deleted successfully"
             });
@@ -400,7 +494,7 @@ router.delete(
 
             console.error("Organization logo delete error:", error);
 
-            res.status(500).json({
+            return res.status(500).json({
                 success: false,
                 message: error.sqlMessage || error.message
             });
@@ -412,23 +506,14 @@ router.delete(
 // MULTER ERROR HANDLER
 // ==========================================
 
-router.use((err, req, res, next) => {
+router.use((error, req, res, next) => {
 
-    if (err instanceof multer.MulterError) {
-        return res.status(400).json({
-            success: false,
-            message: err.message
-        });
-    }
+    console.error("Organization logo upload error:", error);
 
-    if (err) {
-        return res.status(400).json({
-            success: false,
-            message: err.message
-        });
-    }
-
-    next();
+    return res.status(400).json({
+        success: false,
+        message: error.message || "Invalid logo upload"
+    });
 });
 
 module.exports = router;
