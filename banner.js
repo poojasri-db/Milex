@@ -15,14 +15,14 @@ const {
     DeleteObjectCommand
 } = require("@aws-sdk/client-s3");
 
-const {
-    getSignedUrl
-} = require("@aws-sdk/s3-request-presigner");
+const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 
 const s3 = require("./s3");
 
 const BUCKET = process.env.AWS_S3_BUCKET || "shiftfills";
 const FOLDER = "home-banners";
+
+const ALLOWED_BANNER_TYPES = ["hero_slider", "promo_card"];
 
 // ==========================================
 // MULTER CONFIGURATION
@@ -42,9 +42,9 @@ const upload = multer({
         ];
 
         if (!allowedTypes.includes(file.mimetype)) {
-            return cb(
-                new Error("Only JPG, PNG and WEBP images are allowed")
-            );
+            return cb(new Error(
+                "Only JPG, PNG and WEBP images are allowed"
+            ));
         }
 
         cb(null, true);
@@ -52,7 +52,7 @@ const upload = multer({
 });
 
 // ==========================================
-// HELPER: UPLOAD BANNER IMAGE
+// S3 HELPERS
 // ==========================================
 
 const uploadBannerImage = async (file) => {
@@ -70,7 +70,6 @@ const uploadBannerImage = async (file) => {
     }
 
     const fileName = `banner_${crypto.randomUUID()}${extension}`;
-
     const imageKey = `${FOLDER}/${fileName}`;
 
     await s3.send(
@@ -85,10 +84,6 @@ const uploadBannerImage = async (file) => {
     return imageKey;
 };
 
-// ==========================================
-// HELPER: DELETE BANNER IMAGE
-// ==========================================
-
 const deleteBannerImage = async (imageKey) => {
 
     if (!imageKey) return;
@@ -101,10 +96,6 @@ const deleteBannerImage = async (imageKey) => {
     );
 };
 
-// ==========================================
-// HELPER: GENERATE IMAGE URL
-// ==========================================
-
 const generateImageUrl = async (imageKey) => {
 
     if (!imageKey) return null;
@@ -115,29 +106,9 @@ const generateImageUrl = async (imageKey) => {
             Bucket: BUCKET,
             Key: imageKey
         }),
-        {
-            expiresIn: 3600
-        }
+        { expiresIn: 3600 }
     );
 };
-
-// ==========================================
-// HELPER: GET BANNER BY ID
-// ==========================================
-
-const getBannerById = async (bannerId) => {
-
-    const [result] = await db.query(
-        "CALL sp_m_home_banner_get(?, -1, 1, 0)",
-        [bannerId]
-    );
-
-    return result[0] || [];
-};
-
-// ==========================================
-// HELPER: ADD IMAGE URL TO RESPONSE
-// ==========================================
 
 const addImageUrls = async (rows) => {
 
@@ -150,10 +121,31 @@ const addImageUrls = async (rows) => {
 };
 
 // ==========================================
+// GET BANNER BY ID
+// ==========================================
+
+const getBannerById = async (bannerId) => {
+
+    const [result] = await db.query(
+        "CALL sp_m_home_banner_get(?, -1, 1, 0, '-1')",
+        [bannerId]
+    );
+
+    return result[0] || [];
+};
+
+// ==========================================
+// VALIDATE BANNER TYPE
+// ==========================================
+
+const validateBannerType = (type) => {
+
+    return ALLOWED_BANNER_TYPES.includes(type);
+};
+
+// ==========================================
 // 1. INSERT BANNER
 // POST /api/home-banner/insert
-// AUTH REQUIRED
-// multipart/form-data
 // ==========================================
 
 router.post(
@@ -173,7 +165,8 @@ router.post(
                 BUTTON_TEXT,
                 BUTTON_URL,
                 DISPLAY_ORDER = 1,
-                STATUS = 1
+                STATUS = 1,
+                BANNER_TYPE = "hero_slider"
             } = req.body;
 
             const CREATED_BY = req.user.USER_ID || req.user.sub;
@@ -182,6 +175,13 @@ router.post(
                 return res.status(400).json({
                     STATUS: "FAILURE",
                     MESSAGE: "Banner image is required"
+                });
+            }
+
+            if (!validateBannerType(BANNER_TYPE)) {
+                return res.status(400).json({
+                    STATUS: "FAILURE",
+                    MESSAGE: "BANNER_TYPE must be hero_slider or promo_card"
                 });
             }
 
@@ -202,12 +202,10 @@ router.post(
                 });
             }
 
-            // Upload image to existing S3 bucket
             uploadedImage = await uploadBannerImage(req.file);
 
-            // Insert database record
             await db.query(
-                `CALL sp_m_home_banner_insert(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                `CALL sp_m_home_banner_insert(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                     BANNER_TITLE || null,
                     BANNER_SUBTITLE || null,
@@ -217,7 +215,8 @@ router.post(
                     BUTTON_URL || null,
                     displayOrder,
                     status,
-                    CREATED_BY
+                    CREATED_BY,
+                    BANNER_TYPE
                 ]
             );
 
@@ -226,7 +225,8 @@ router.post(
                 MESSAGE: "Home banner inserted successfully",
                 DATA: {
                     BANNER_IMAGE: uploadedImage,
-                    BANNER_IMAGE_URL: await generateImageUrl(uploadedImage)
+                    BANNER_IMAGE_URL: await generateImageUrl(uploadedImage),
+                    BANNER_TYPE
                 }
             });
 
@@ -250,13 +250,9 @@ router.post(
     }
 );
 
-
 // ==========================================
 // 2. UPDATE BANNER
 // PUT /api/home-banner/update
-// AUTH REQUIRED
-// multipart/form-data
-// IMAGE OPTIONAL
 // ==========================================
 
 router.put(
@@ -277,11 +273,11 @@ router.put(
                 BUTTON_TEXT,
                 BUTTON_URL,
                 DISPLAY_ORDER,
-                STATUS
+                STATUS,
+                BANNER_TYPE
             } = req.body;
 
             const UPDATED_BY = req.user.USER_ID || req.user.sub;
-
             const bannerId = Number(BANNER_ID);
 
             if (!Number.isSafeInteger(bannerId) || bannerId <= 0) {
@@ -291,7 +287,6 @@ router.put(
                 });
             }
 
-            // Get existing banner
             const existingRows = await getBannerById(bannerId);
 
             if (!existingRows.length) {
@@ -303,7 +298,17 @@ router.put(
 
             const existingBanner = existingRows[0];
 
-            // Validate before uploading a replacement image
+            if (
+                BANNER_TYPE !== undefined &&
+                BANNER_TYPE !== "" &&
+                !validateBannerType(BANNER_TYPE)
+            ) {
+                return res.status(400).json({
+                    STATUS: "FAILURE",
+                    MESSAGE: "BANNER_TYPE must be hero_slider or promo_card"
+                });
+            }
+
             const displayOrder =
                 DISPLAY_ORDER === undefined
                     ? Number(existingBanner.DISPLAY_ORDER)
@@ -328,7 +333,6 @@ router.put(
                 });
             }
 
-            // Keep old image if no new image is selected
             let bannerImage = existingBanner.BANNER_IMAGE;
 
             if (req.file) {
@@ -337,7 +341,7 @@ router.put(
             }
 
             await db.query(
-                `CALL sp_m_home_banner_update(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                `CALL sp_m_home_banner_update(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                     bannerId,
                     BANNER_TITLE ?? existingBanner.BANNER_TITLE,
@@ -348,11 +352,11 @@ router.put(
                     BUTTON_URL ?? existingBanner.BUTTON_URL,
                     displayOrder,
                     status,
-                    UPDATED_BY
+                    UPDATED_BY,
+                    BANNER_TYPE || existingBanner.BANNER_TYPE
                 ]
             );
 
-            // Delete old image after successful DB update
             if (uploadedImage && existingBanner.BANNER_IMAGE) {
                 try {
                     await deleteBannerImage(existingBanner.BANNER_IMAGE);
@@ -367,7 +371,8 @@ router.put(
                 DATA: {
                     BANNER_ID: bannerId,
                     BANNER_IMAGE: bannerImage,
-                    BANNER_IMAGE_URL: await generateImageUrl(bannerImage)
+                    BANNER_IMAGE_URL: await generateImageUrl(bannerImage),
+                    BANNER_TYPE: BANNER_TYPE || existingBanner.BANNER_TYPE
                 }
             });
 
@@ -391,11 +396,9 @@ router.put(
     }
 );
 
-
 // ==========================================
 // 3. DELETE BANNER
 // DELETE /api/home-banner/delete
-// AUTH REQUIRED
 // ==========================================
 
 router.delete(
@@ -425,13 +428,11 @@ router.delete(
 
             const imageKey = existingRows[0].BANNER_IMAGE;
 
-            // Delete database record first
             await db.query(
                 "CALL sp_m_home_banner_delete(?)",
                 [bannerId]
             );
 
-            // Delete image from S3
             let imageDeleteStatus = "SUCCESS";
 
             try {
@@ -459,7 +460,6 @@ router.delete(
     }
 );
 
-
 // ==========================================
 // 4. GET BANNERS
 // GET /api/home-banner/get
@@ -477,7 +477,8 @@ router.get(
                 BANNER_ID = "-1",
                 STATUS = "-1",
                 LIMIT = "10",
-                OFFSET = "0"
+                OFFSET = "0",
+                BANNER_TYPE = "-1"
             } = req.query;
 
             const bannerId = Number(BANNER_ID);
@@ -514,13 +515,22 @@ router.get(
                 });
             }
 
+            if (
+                BANNER_TYPE !== "-1" &&
+                !validateBannerType(BANNER_TYPE)
+            ) {
+                return res.status(400).json({
+                    STATUS: "FAILURE",
+                    MESSAGE: "Invalid BANNER_TYPE"
+                });
+            }
+
             const [result] = await db.query(
-                "CALL sp_m_home_banner_get(?, ?, ?, ?)",
-                [bannerId, status, limit, offset]
+                "CALL sp_m_home_banner_get(?, ?, ?, ?, ?)",
+                [bannerId, status, limit, offset, BANNER_TYPE]
             );
 
             const rows = result[0] || [];
-
             const data = await addImageUrls(rows);
 
             return res.status(200).json({
@@ -544,28 +554,34 @@ router.get(
     }
 );
 
-
 // ==========================================
 // 5. ACTIVE BANNERS
 // GET /api/home-banner/active
-// PUBLIC API - NO TOKEN REQUIRED
+// PUBLIC API
 // ==========================================
 
 router.get("/active", async (req, res) => {
 
     try {
 
+        const { BANNER_TYPE = "-1" } = req.query;
+
+        if (
+            BANNER_TYPE !== "-1" &&
+            !validateBannerType(BANNER_TYPE)
+        ) {
+            return res.status(400).json({
+                STATUS: "FAILURE",
+                MESSAGE: "Invalid BANNER_TYPE"
+            });
+        }
+
         const [result] = await db.query(
-            "CALL sp_m_home_banner_get(-1, 1, 1000, 0)"
+            "CALL sp_m_home_banner_get(-1, 1, 1000, 0, ?)",
+            [BANNER_TYPE]
         );
 
         const rows = result[0] || [];
-
-        rows.sort((a, b) =>
-            Number(a.DISPLAY_ORDER) - Number(b.DISPLAY_ORDER) ||
-            Number(b.BANNER_ID) - Number(a.BANNER_ID)
-        );
-
         const data = await addImageUrls(rows);
 
         return res.status(200).json({
@@ -587,7 +603,6 @@ router.get("/active", async (req, res) => {
         });
     }
 });
-
 
 // ==========================================
 // MULTER ERROR HANDLER
@@ -618,4 +633,3 @@ router.use((error, req, res, next) => {
 });
 
 module.exports = router;
-
