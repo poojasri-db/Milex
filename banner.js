@@ -3,7 +3,6 @@ const express = require("express");
 const router = express.Router();
 
 const db = require("./db");
-const authenticateToken = require("./auth_middleware");
 
 const multer = require("multer");
 const path = require("path");
@@ -154,7 +153,6 @@ const validateBannerType = (type) => {
 
 router.post(
     "/insert",
-    authenticateToken,
     upload.single("image"),
     async (req, res) => {
 
@@ -170,10 +168,9 @@ router.post(
                 BUTTON_URL,
                 DISPLAY_ORDER = 1,
                 STATUS = 1,
-                BANNER_TYPE = "hero_slider"
+                BANNER_TYPE = "hero_slider",
+                CREATED_BY = 1
             } = req.body;
-
-            const CREATED_BY = req.user.USER_ID || req.user.sub;
 
             if (!req.file) {
                 return res.status(400).json({
@@ -261,7 +258,6 @@ router.post(
 
 router.put(
     "/update",
-    authenticateToken,
     upload.single("image"),
     async (req, res) => {
 
@@ -278,10 +274,10 @@ router.put(
                 BUTTON_URL,
                 DISPLAY_ORDER,
                 STATUS,
-                BANNER_TYPE
+                BANNER_TYPE,
+                UPDATED_BY = 1
             } = req.body;
 
-            const UPDATED_BY = req.user.USER_ID || req.user.sub;
             const bannerId = Number(BANNER_ID);
 
             if (!Number.isSafeInteger(bannerId) || bannerId <= 0) {
@@ -405,158 +401,149 @@ router.put(
 // DELETE /api/home-banner/delete
 // ==========================================
 
-router.delete(
-    "/delete",
-    authenticateToken,
-    async (req, res) => {
+router.delete("/delete", async (req, res) => {
 
-        try {
+    try {
 
-            const bannerId = Number(req.body.BANNER_ID);
+        const bannerId = Number(req.body.BANNER_ID);
 
-            if (!Number.isSafeInteger(bannerId) || bannerId <= 0) {
-                return res.status(400).json({
-                    STATUS: "FAILURE",
-                    MESSAGE: "Valid BANNER_ID is required"
-                });
-            }
-
-            const existingRows = await getBannerById(bannerId);
-
-            if (!existingRows.length) {
-                return res.status(404).json({
-                    STATUS: "FAILURE",
-                    MESSAGE: "Banner not found"
-                });
-            }
-
-            const imageKey = existingRows[0].BANNER_IMAGE;
-
-            await db.query(
-                "CALL sp_m_home_banner_delete(?)",
-                [bannerId]
-            );
-
-            let imageDeleteStatus = "SUCCESS";
-
-            try {
-                await deleteBannerImage(imageKey);
-            } catch (s3Error) {
-                imageDeleteStatus = "FAILED";
-                console.error("S3 Delete Error:", s3Error);
-            }
-
-            return res.status(200).json({
-                STATUS: "SUCCESS",
-                MESSAGE: "Home banner deleted successfully",
-                IMAGE_DELETE_STATUS: imageDeleteStatus
-            });
-
-        } catch (error) {
-
-            console.error("Home Banner DELETE Error:", error);
-
-            return res.status(500).json({
+        if (!Number.isSafeInteger(bannerId) || bannerId <= 0) {
+            return res.status(400).json({
                 STATUS: "FAILURE",
-                MESSAGE: error.sqlMessage || error.message
+                MESSAGE: "Valid BANNER_ID is required"
             });
         }
+
+        const existingRows = await getBannerById(bannerId);
+
+        if (!existingRows.length) {
+            return res.status(404).json({
+                STATUS: "FAILURE",
+                MESSAGE: "Banner not found"
+            });
+        }
+
+        const imageKey = existingRows[0].BANNER_IMAGE;
+
+        await db.query(
+            "CALL sp_m_home_banner_delete(?)",
+            [bannerId]
+        );
+
+        let imageDeleteStatus = "SUCCESS";
+
+        try {
+            await deleteBannerImage(imageKey);
+        } catch (s3Error) {
+            imageDeleteStatus = "FAILED";
+            console.error("S3 Delete Error:", s3Error);
+        }
+
+        return res.status(200).json({
+            STATUS: "SUCCESS",
+            MESSAGE: "Home banner deleted successfully",
+            IMAGE_DELETE_STATUS: imageDeleteStatus
+        });
+
+    } catch (error) {
+
+        console.error("Home Banner DELETE Error:", error);
+
+        return res.status(500).json({
+            STATUS: "FAILURE",
+            MESSAGE: error.sqlMessage || error.message
+        });
     }
-);
+});
 
 // ==========================================
 // 4. GET BANNERS
 // GET /api/home-banner/get
-// AUTH REQUIRED
 // ==========================================
 
-router.get(
-    "/get",
-    authenticateToken,
-    async (req, res) => {
+router.get("/get", async (req, res) => {
 
-        try {
+    try {
 
-            const {
-                BANNER_ID = "-1",
-                STATUS = "-1",
-                LIMIT = "10",
-                OFFSET = "0",
-                BANNER_TYPE = "-1"
-            } = req.query;
+        const {
+            BANNER_ID = "-1",
+            STATUS = "-1",
+            LIMIT = "10",
+            OFFSET = "0",
+            BANNER_TYPE = "-1"
+        } = req.query;
 
-            const bannerId = Number(BANNER_ID);
-            const status = Number(STATUS);
-            const limit = Number(LIMIT);
-            const offset = Number(OFFSET);
+        const bannerId = Number(BANNER_ID);
+        const status = Number(STATUS);
+        const limit = Number(LIMIT);
+        const offset = Number(OFFSET);
 
-            if (
-                !Number.isSafeInteger(bannerId) ||
-                (bannerId !== -1 && bannerId <= 0)
-            ) {
-                return res.status(400).json({
-                    STATUS: "FAILURE",
-                    MESSAGE: "Invalid BANNER_ID"
-                });
-            }
-
-            if (![0, 1, -1].includes(status)) {
-                return res.status(400).json({
-                    STATUS: "FAILURE",
-                    MESSAGE: "STATUS must be -1, 0 or 1"
-                });
-            }
-
-            if (
-                !Number.isSafeInteger(limit) ||
-                limit <= 0 ||
-                !Number.isSafeInteger(offset) ||
-                offset < 0
-            ) {
-                return res.status(400).json({
-                    STATUS: "FAILURE",
-                    MESSAGE: "Invalid LIMIT or OFFSET"
-                });
-            }
-
-            if (
-                BANNER_TYPE !== "-1" &&
-                !validateBannerType(BANNER_TYPE)
-            ) {
-                return res.status(400).json({
-                    STATUS: "FAILURE",
-                    MESSAGE: "Invalid BANNER_TYPE"
-                });
-            }
-
-            const [result] = await db.query(
-                "CALL sp_m_home_banner_get(?, ?, ?, ?, ?)",
-                [bannerId, status, limit, offset, BANNER_TYPE]
-            );
-
-            const rows = result[0] || [];
-            const data = await addImageUrls(rows);
-
-            return res.status(200).json({
-                STATUS: "SUCCESS",
-                MESSAGE: data.length
-                    ? "Home banners retrieved successfully"
-                    : "No banners found",
-                COUNT: data.length,
-                DATA: data
-            });
-
-        } catch (error) {
-
-            console.error("Home Banner GET Error:", error);
-
-            return res.status(500).json({
+        if (
+            !Number.isSafeInteger(bannerId) ||
+            (bannerId !== -1 && bannerId <= 0)
+        ) {
+            return res.status(400).json({
                 STATUS: "FAILURE",
-                MESSAGE: error.sqlMessage || error.message
+                MESSAGE: "Invalid BANNER_ID"
             });
         }
+
+        if (![0, 1, -1].includes(status)) {
+            return res.status(400).json({
+                STATUS: "FAILURE",
+                MESSAGE: "STATUS must be -1, 0 or 1"
+            });
+        }
+
+        if (
+            !Number.isSafeInteger(limit) ||
+            limit <= 0 ||
+            !Number.isSafeInteger(offset) ||
+            offset < 0
+        ) {
+            return res.status(400).json({
+                STATUS: "FAILURE",
+                MESSAGE: "Invalid LIMIT or OFFSET"
+            });
+        }
+
+        if (
+            BANNER_TYPE !== "-1" &&
+            !validateBannerType(BANNER_TYPE)
+        ) {
+            return res.status(400).json({
+                STATUS: "FAILURE",
+                MESSAGE: "Invalid BANNER_TYPE"
+            });
+        }
+
+        const [result] = await db.query(
+            "CALL sp_m_home_banner_get(?, ?, ?, ?, ?)",
+            [bannerId, status, limit, offset, BANNER_TYPE]
+        );
+
+        const rows = result[0] || [];
+        const data = await addImageUrls(rows);
+
+        return res.status(200).json({
+            STATUS: "SUCCESS",
+            MESSAGE: data.length
+                ? "Home banners retrieved successfully"
+                : "No banners found",
+            COUNT: data.length,
+            DATA: data
+        });
+
+    } catch (error) {
+
+        console.error("Home Banner GET Error:", error);
+
+        return res.status(500).json({
+            STATUS: "FAILURE",
+            MESSAGE: error.sqlMessage || error.message
+        });
     }
-);
+});
 
 // ==========================================
 // 5. ACTIVE BANNERS
