@@ -34,10 +34,11 @@ if (!BUCKET_NAME || !AWS_REGION) {
 }
 
 // ==========================================
-// TEMPORARY UPLOAD DIRECTORY
+// TEMPORARY DIRECTORY
 // ==========================================
 
 const TEMP_DIR = path.join(os.tmpdir(), "milex-product-media");
+
 fs.mkdirSync(TEMP_DIR, { recursive: true });
 
 // ==========================================
@@ -48,6 +49,7 @@ const storage = multer.diskStorage({
     destination: function (req, file, cb) {
         cb(null, TEMP_DIR);
     },
+
     filename: function (req, file, cb) {
         const extension = path.extname(file.originalname).toLowerCase();
         cb(null, `${crypto.randomUUID()}${extension}`);
@@ -56,16 +58,22 @@ const storage = multer.diskStorage({
 
 const upload = multer({
     storage,
+
     limits: {
         fileSize: 500 * 1024 * 1024,
         files: 40
     },
+
     fileFilter: function (req, file, cb) {
+
         if (file.fieldname === "images") {
+
             if (!file.mimetype.startsWith("image/")) {
                 return cb(new Error("Only image files are allowed"));
             }
+
         } else if (file.fieldname === "videos") {
+
             const allowedVideos = [
                 "video/mp4",
                 "video/webm",
@@ -76,6 +84,7 @@ const upload = multer({
             if (!allowedVideos.includes(file.mimetype)) {
                 return cb(new Error("Invalid video format"));
             }
+
         } else {
             return cb(new Error("Invalid media field"));
         }
@@ -85,15 +94,18 @@ const upload = multer({
 });
 
 // ==========================================
-// MULTER MULTIPLE IMAGE AND VIDEO UPLOAD
+// MULTIPLE IMAGE AND VIDEO UPLOAD
 // ==========================================
 
 const mediaUpload = (req, res, next) => {
+
     upload.fields([
         { name: "images", maxCount: 20 },
         { name: "videos", maxCount: 20 }
     ])(req, res, (err) => {
+
         if (err) {
+
             const files = [
                 ...(req.files?.images || []),
                 ...(req.files?.videos || [])
@@ -112,12 +124,15 @@ const mediaUpload = (req, res, next) => {
 };
 
 // ==========================================
-// HELPER: TEMPORARY FILE CLEANUP
+// TEMP FILE CLEANUP
 // ==========================================
 
 function cleanupTempFiles(files = []) {
+
     for (const file of files) {
+
         if (file?.path && fs.existsSync(file.path)) {
+
             try {
                 fs.unlinkSync(file.path);
             } catch (error) {
@@ -128,10 +143,11 @@ function cleanupTempFiles(files = []) {
 }
 
 // ==========================================
-// HELPER: GET PUBLIC S3 URL
+// PUBLIC S3 URL
 // ==========================================
 
 function getPublicUrl(key) {
+
     const encodedKey = key
         .split("/")
         .map(encodeURIComponent)
@@ -141,10 +157,11 @@ function getPublicUrl(key) {
 }
 
 // ==========================================
-// HELPER: UPLOAD FILE TO S3
+// UPLOAD TO S3
 // ==========================================
 
 async function uploadToS3(file, productId, type) {
+
     const extension = path.extname(file.originalname).toLowerCase();
 
     const key =
@@ -152,6 +169,7 @@ async function uploadToS3(file, productId, type) {
 
     const uploadTask = new Upload({
         client: s3,
+
         params: {
             Bucket: BUCKET_NAME,
             Key: key,
@@ -159,6 +177,7 @@ async function uploadToS3(file, productId, type) {
             ContentType: file.mimetype,
             CacheControl: "public, max-age=31536000"
         },
+
         queueSize: 4,
         partSize: 10 * 1024 * 1024,
         leavePartsOnError: false
@@ -173,20 +192,24 @@ async function uploadToS3(file, productId, type) {
 }
 
 // ==========================================
-// HELPER: DELETE S3 OBJECTS
+// DELETE S3 OBJECTS
 // ==========================================
 
 async function deleteS3Objects(keys = []) {
-    for (const key of keys) {
+
+    for (const key of [...new Set(keys)]) {
+
         if (!key) continue;
 
         try {
+
             await s3.send(
                 new DeleteObjectCommand({
                     Bucket: BUCKET_NAME,
                     Key: key
                 })
             );
+
         } catch (error) {
             console.error("S3 delete error:", key, error.message);
         }
@@ -194,13 +217,15 @@ async function deleteS3Objects(keys = []) {
 }
 
 // ==========================================
-// HELPER: EXTRACT PRODUCT FROM PROCEDURE
+// EXTRACT PRODUCT FROM PROCEDURE
 // ==========================================
 
 function extractProduct(result) {
+
     if (!Array.isArray(result)) return null;
 
     for (const rowset of result) {
+
         if (!Array.isArray(rowset)) continue;
 
         const product = rowset.find(
@@ -217,30 +242,38 @@ function extractProduct(result) {
 }
 
 // ==========================================
-// HELPER: BUILD MEDIA URL
-// ==========================================
-
-function addMediaUrl(rows, pathColumn) {
-    return rows.map(row => ({
-        ...row,
-        [`${pathColumn.replace("_PATH", "")}_URL`]:
-            row[pathColumn] ? getPublicUrl(row[pathColumn]) : null
-    }));
-}
-
-// ==========================================
-// HELPER: VALIDATE POSITIVE ID
+// VALIDATE ID
 // ==========================================
 
 function isValidId(value) {
+
     const id = Number(value);
+
     return Number.isSafeInteger(id) && id > 0;
+}
+
+// ==========================================
+// CHECK FILE SIZE
+// ==========================================
+
+function validateFileSizes(images = []) {
+
+    for (const image of images) {
+
+        if (image.size > 10 * 1024 * 1024) {
+            const error = new Error(
+                `Image ${image.originalname} exceeds 10 MB`
+            );
+
+            error.statusCode = 400;
+            throw error;
+        }
+    }
 }
 
 // ==========================================
 // INSERT PRODUCT
 // POST /api/products/insert
-// PRODUCT + MULTIPLE IMAGES + VIDEOS
 // ==========================================
 
 router.post(
@@ -248,20 +281,17 @@ router.post(
     authenticateToken,
     mediaUpload,
     async (req, res) => {
+
         let connection;
+
         const uploadedKeys = [];
 
         const images = req.files?.images || [];
         const videos = req.files?.videos || [];
 
         try {
-            for (const image of images) {
-                if (image.size > 10 * 1024 * 1024) {
-                    throw new Error(
-                        `Image ${image.originalname} exceeds 10 MB`
-                    );
-                }
-            }
+
+            validateFileSizes(images);
 
             const {
                 PRODUCT_NAME,
@@ -287,6 +317,7 @@ router.post(
             const CREATED_BY = req.user.USER_ID;
 
             connection = await db.getConnection();
+
             await connection.beginTransaction();
 
             const [result] = await connection.query(
@@ -319,9 +350,7 @@ router.post(
             const product = extractProduct(result);
 
             if (!product || !product.PRODUCT_ID) {
-                throw new Error(
-                    "Product ID not returned by stored procedure"
-                );
+                throw new Error("Product ID not returned by stored procedure");
             }
 
             const PRODUCT_ID = product.PRODUCT_ID;
@@ -329,6 +358,7 @@ router.post(
             const uploadedImages = [];
 
             for (const image of images) {
+
                 const uploaded = await uploadToS3(
                     image,
                     PRODUCT_ID,
@@ -342,6 +372,7 @@ router.post(
             const uploadedVideos = [];
 
             for (const video of videos) {
+
                 const uploaded = await uploadToS3(
                     video,
                     PRODUCT_ID,
@@ -352,11 +383,11 @@ router.post(
                 uploadedVideos.push(uploaded);
             }
 
-            const firstImage = uploadedImages.length > 0
+            const firstImage = uploadedImages.length
                 ? uploadedImages[0].key
                 : null;
 
-            const firstVideo = uploadedVideos.length > 0
+            const firstVideo = uploadedVideos.length
                 ? uploadedVideos[0].key
                 : null;
 
@@ -369,6 +400,7 @@ router.post(
             );
 
             if (uploadedImages.length > 0) {
+
                 const imageValues = uploadedImages.map(image => [
                     PRODUCT_ID,
                     image.key
@@ -383,6 +415,7 @@ router.post(
             }
 
             if (uploadedVideos.length > 0) {
+
                 const videoValues = uploadedVideos.map(video => [
                     PRODUCT_ID,
                     video.key
@@ -401,13 +434,16 @@ router.post(
             return res.status(201).json({
                 status: true,
                 message: "Product inserted successfully",
+
                 data: {
                     PRODUCT_ID,
                     PRODUCT_CODE_SKU: product.PRODUCT_CODE_SKU,
+
                     images: uploadedImages.map(image => ({
                         IMAGE_PATH: image.key,
                         IMAGE_URL: image.url
                     })),
+
                     videos: uploadedVideos.map(video => ({
                         VIDEO_PATH: video.key,
                         VIDEO_URL: video.url
@@ -416,20 +452,355 @@ router.post(
             });
 
         } catch (error) {
+
             console.error("Product Insert Error:", error);
 
             if (connection) {
                 try {
                     await connection.rollback();
                 } catch (rollbackError) {
-                    console.error(
-                        "Database rollback error:",
-                        rollbackError.message
-                    );
+                    console.error("Rollback Error:", rollbackError.message);
                 }
             }
 
-            if (uploadedKeys.length > 0) {
+            await deleteS3Objects(uploadedKeys);
+
+            return res.status(error.statusCode || 500).json({
+                status: false,
+                message: error.sqlMessage || error.message || "Failed to insert product"
+            });
+
+        } finally {
+
+            if (connection) connection.release();
+
+            cleanupTempFiles([...images, ...videos]);
+        }
+    }
+);
+
+// ==========================================
+// UPDATE PRODUCT
+// PUT /api/products/update
+// PRODUCT DETAILS + OPTIONAL MULTIPLE MEDIA
+// ==========================================
+
+router.put(
+    "/update",
+    authenticateToken,
+    mediaUpload,
+    async (req, res) => {
+
+        let connection;
+
+        let transactionStarted = false;
+        let committed = false;
+
+        const uploadedKeys = [];
+        const oldS3Keys = [];
+
+        const images = req.files?.images || [];
+        const videos = req.files?.videos || [];
+
+        try {
+
+            validateFileSizes(images);
+
+            const {
+                PRODUCT_ID,
+                PRODUCT_NAME,
+                CATEGORY_ID,
+                SUB_CATEGORY_ID,
+                BRAND_ID,
+                PRODUCT_DESCRIPTION,
+                HSN_CODE,
+                TAX_RATE,
+                SELLING_PRICE,
+                PRICE,
+                DISCOUNT,
+                STOCK_QUANTITY,
+                MINIMUM_ORDER_QUANTITY,
+                MAXIMUM_ORDER_QUANTITY,
+                WEIGHT,
+                LENGTH,
+                WIDTH,
+                HEIGHT,
+                SELLER_ID
+            } = req.body;
+
+            const UPDATED_BY = req.user.USER_ID;
+
+            if (!isValidId(PRODUCT_ID)) {
+                const error = new Error("Valid PRODUCT_ID is required");
+                error.statusCode = 400;
+                throw error;
+            }
+
+            connection = await db.getConnection();
+
+            await connection.beginTransaction();
+            transactionStarted = true;
+
+            // GET EXISTING PRODUCT
+
+            const [productRows] = await connection.query(
+                `SELECT
+                    PRODUCT_ID,
+                    PRODUCT_IMAGE,
+                    PRODUCT_VIDEO
+                 FROM m_products
+                 WHERE PRODUCT_ID = ?
+                 FOR UPDATE`,
+                [PRODUCT_ID]
+            );
+
+            if (productRows.length === 0) {
+                const error = new Error("Product not found");
+                error.statusCode = 404;
+                throw error;
+            }
+
+            const existingProduct = productRows[0];
+
+            // GET EXISTING IMAGES
+
+            const [existingImages] = await connection.query(
+                `SELECT PRODUCT_IMAGE_ID, IMAGE_PATH
+                 FROM o_product_image
+                 WHERE PRODUCT_ID = ?
+                 FOR UPDATE`,
+                [PRODUCT_ID]
+            );
+
+            // GET EXISTING VIDEOS
+
+            const [existingVideos] = await connection.query(
+                `SELECT PRODUCT_VIDEO_ID, VIDEO_PATH
+                 FROM o_product_video
+                 WHERE PRODUCT_ID = ?
+                 FOR UPDATE`,
+                [PRODUCT_ID]
+            );
+
+            // UPLOAD NEW IMAGES
+
+            const uploadedImages = [];
+
+            if (images.length > 0) {
+
+                for (const image of images) {
+
+                    const uploaded = await uploadToS3(
+                        image,
+                        PRODUCT_ID,
+                        "images"
+                    );
+
+                    uploadedKeys.push(uploaded.key);
+                    uploadedImages.push(uploaded);
+                }
+
+                existingImages.forEach(image => {
+                    if (image.IMAGE_PATH) {
+                        oldS3Keys.push(image.IMAGE_PATH);
+                    }
+                });
+
+                if (existingProduct.PRODUCT_IMAGE) {
+                    oldS3Keys.push(existingProduct.PRODUCT_IMAGE);
+                }
+            }
+
+            // UPLOAD NEW VIDEOS
+
+            const uploadedVideos = [];
+
+            if (videos.length > 0) {
+
+                for (const video of videos) {
+
+                    const uploaded = await uploadToS3(
+                        video,
+                        PRODUCT_ID,
+                        "videos"
+                    );
+
+                    uploadedKeys.push(uploaded.key);
+                    uploadedVideos.push(uploaded);
+                }
+
+                existingVideos.forEach(video => {
+                    if (video.VIDEO_PATH) {
+                        oldS3Keys.push(video.VIDEO_PATH);
+                    }
+                });
+
+                if (existingProduct.PRODUCT_VIDEO) {
+                    oldS3Keys.push(existingProduct.PRODUCT_VIDEO);
+                }
+            }
+
+            // KEEP OLD MEDIA IF NO NEW FILE IS UPLOADED
+
+            const PRODUCT_IMAGE = uploadedImages.length > 0
+                ? uploadedImages[0].key
+                : existingProduct.PRODUCT_IMAGE;
+
+            const PRODUCT_VIDEO = uploadedVideos.length > 0
+                ? uploadedVideos[0].key
+                : existingProduct.PRODUCT_VIDEO;
+
+            // CALL EXISTING STORED PROCEDURE
+
+            await connection.query(
+                "CALL sp_m_products_update(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                [
+                    PRODUCT_ID,
+                    PRODUCT_NAME,
+                    CATEGORY_ID,
+                    SUB_CATEGORY_ID,
+                    BRAND_ID,
+                    PRODUCT_IMAGE,
+                    PRODUCT_VIDEO,
+                    PRODUCT_DESCRIPTION,
+                    HSN_CODE,
+                    TAX_RATE,
+                    SELLING_PRICE,
+                    PRICE,
+                    DISCOUNT,
+                    STOCK_QUANTITY,
+                    MINIMUM_ORDER_QUANTITY,
+                    MAXIMUM_ORDER_QUANTITY,
+                    WEIGHT,
+                    LENGTH,
+                    WIDTH,
+                    HEIGHT,
+                    SELLER_ID,
+                    UPDATED_BY
+                ]
+            );
+
+            // REPLACE IMAGES ONLY WHEN NEW IMAGES ARE UPLOADED
+
+            if (uploadedImages.length > 0) {
+
+                await connection.query(
+                    `DELETE FROM o_product_image
+                     WHERE PRODUCT_ID = ?`,
+                    [PRODUCT_ID]
+                );
+
+                const imageValues = uploadedImages.map(image => [
+                    PRODUCT_ID,
+                    image.key
+                ]);
+
+                await connection.query(
+                    `INSERT INTO o_product_image
+                     (PRODUCT_ID, IMAGE_PATH)
+                     VALUES ?`,
+                    [imageValues]
+                );
+            }
+
+            // REPLACE VIDEOS ONLY WHEN NEW VIDEOS ARE UPLOADED
+
+            if (uploadedVideos.length > 0) {
+
+                await connection.query(
+                    `DELETE FROM o_product_video
+                     WHERE PRODUCT_ID = ?`,
+                    [PRODUCT_ID]
+                );
+
+                const videoValues = uploadedVideos.map(video => [
+                    PRODUCT_ID,
+                    video.key
+                ]);
+
+                await connection.query(
+                    `INSERT INTO o_product_video
+                     (PRODUCT_ID, VIDEO_PATH)
+                     VALUES ?`,
+                    [videoValues]
+                );
+            }
+
+            // COMMIT
+
+            await connection.commit();
+
+            committed = true;
+            transactionStarted = false;
+
+            // DELETE OLD FILES AFTER SUCCESSFUL COMMIT
+
+            const uniqueOldKeys = [
+                ...new Set(oldS3Keys)
+            ].filter(key => key && !uploadedKeys.includes(key));
+
+            await deleteS3Objects(uniqueOldKeys);
+
+            // RESPONSE
+
+            return res.status(200).json({
+                status: true,
+                message: "Product updated successfully",
+
+                data: {
+                    PRODUCT_ID: Number(PRODUCT_ID),
+
+                    PRODUCT_IMAGE,
+                    PRODUCT_IMAGE_URL: PRODUCT_IMAGE
+                        ? getPublicUrl(PRODUCT_IMAGE)
+                        : null,
+
+                    PRODUCT_VIDEO,
+                    PRODUCT_VIDEO_URL: PRODUCT_VIDEO
+                        ? getPublicUrl(PRODUCT_VIDEO)
+                        : null,
+
+                    IMAGES: uploadedImages.length > 0
+                        ? uploadedImages.map(image => ({
+                            IMAGE_PATH: image.key,
+                            IMAGE_URL: image.url
+                        }))
+                        : existingImages.map(image => ({
+                            PRODUCT_IMAGE_ID: image.PRODUCT_IMAGE_ID,
+                            IMAGE_PATH: image.IMAGE_PATH,
+                            IMAGE_URL: image.IMAGE_PATH
+                                ? getPublicUrl(image.IMAGE_PATH)
+                                : null
+                        })),
+
+                    VIDEOS: uploadedVideos.length > 0
+                        ? uploadedVideos.map(video => ({
+                            VIDEO_PATH: video.key,
+                            VIDEO_URL: video.url
+                        }))
+                        : existingVideos.map(video => ({
+                            PRODUCT_VIDEO_ID: video.PRODUCT_VIDEO_ID,
+                            VIDEO_PATH: video.VIDEO_PATH,
+                            VIDEO_URL: video.VIDEO_PATH
+                                ? getPublicUrl(video.VIDEO_PATH)
+                                : null
+                        }))
+                }
+            });
+
+        } catch (error) {
+
+            console.error("Product Update Error:", error);
+
+            if (connection && transactionStarted) {
+                try {
+                    await connection.rollback();
+                } catch (rollbackError) {
+                    console.error("Rollback Error:", rollbackError.message);
+                }
+            }
+
+            if (!committed) {
                 await deleteS3Objects(uploadedKeys);
             }
 
@@ -438,24 +809,21 @@ router.post(
                 message:
                     error.sqlMessage ||
                     error.message ||
-                    "Failed to insert product"
+                    "Failed to update product"
             });
 
         } finally {
+
             if (connection) connection.release();
 
-            cleanupTempFiles([
-                ...images,
-                ...videos
-            ]);
+            cleanupTempFiles([...images, ...videos]);
         }
     }
 );
 
 // ==========================================
-// UPDATE MULTIPLE PRODUCT IMAGES
+// UPDATE SELECTED PRODUCT IMAGES
 // PUT /api/products/images/update
-// PRODUCT_IMAGE_IDS = JSON ARRAY
 // ==========================================
 
 router.put(
@@ -463,6 +831,7 @@ router.put(
     authenticateToken,
     mediaUpload,
     async (req, res) => {
+
         let connection;
         let transactionStarted = false;
         let committed = false;
@@ -472,26 +841,25 @@ router.put(
         const videos = req.files?.videos || [];
 
         try {
+
             const { PRODUCT_ID, PRODUCT_IMAGE_IDS } = req.body;
 
             if (!isValidId(PRODUCT_ID)) {
-                return res.status(400).json({
-                    status: false,
-                    message: "Valid PRODUCT_ID is required"
-                });
+                const error = new Error("Valid PRODUCT_ID is required");
+                error.statusCode = 400;
+                throw error;
             }
 
             let imageIds;
 
             try {
-                imageIds = typeof PRODUCT_IMAGE_IDS === "string"
-                    ? JSON.parse(PRODUCT_IMAGE_IDS)
-                    : PRODUCT_IMAGE_IDS;
+                imageIds = JSON.parse(PRODUCT_IMAGE_IDS);
             } catch (error) {
-                return res.status(400).json({
-                    status: false,
-                    message: "PRODUCT_IMAGE_IDS must be a valid JSON array"
-                });
+                const validationError = new Error(
+                    "PRODUCT_IMAGE_IDS must be a valid JSON array"
+                );
+                validationError.statusCode = 400;
+                throw validationError;
             }
 
             if (
@@ -499,38 +867,33 @@ router.put(
                 imageIds.length === 0 ||
                 !imageIds.every(isValidId)
             ) {
-                return res.status(400).json({
-                    status: false,
-                    message: "PRODUCT_IMAGE_IDS must contain one or more valid image IDs"
-                });
+                const error = new Error(
+                    "PRODUCT_IMAGE_IDS must contain valid image IDs"
+                );
+                error.statusCode = 400;
+                throw error;
             }
 
             imageIds = imageIds.map(Number);
 
             if (new Set(imageIds).size !== imageIds.length) {
-                return res.status(400).json({
-                    status: false,
-                    message: "Duplicate PRODUCT_IMAGE_IDS are not allowed"
-                });
+                const error = new Error("Duplicate image IDs are not allowed");
+                error.statusCode = 400;
+                throw error;
             }
 
             if (images.length !== imageIds.length || videos.length > 0) {
-                return res.status(400).json({
-                    status: false,
-                    message: "Upload exactly one image for each ID in PRODUCT_IMAGE_IDS using the images field"
-                });
+                const error = new Error(
+                    "Upload exactly one image for each ID using the images field"
+                );
+                error.statusCode = 400;
+                throw error;
             }
 
-            for (const image of images) {
-                if (image.size > 10 * 1024 * 1024) {
-                    return res.status(400).json({
-                        status: false,
-                        message: `Image ${image.originalname} exceeds 10 MB`
-                    });
-                }
-            }
+            validateFileSizes(images);
 
             connection = await db.getConnection();
+
             await connection.beginTransaction();
             transactionStarted = true;
 
@@ -540,14 +903,14 @@ router.put(
                 `SELECT PRODUCT_IMAGE_ID, PRODUCT_ID, IMAGE_PATH
                  FROM o_product_image
                  WHERE PRODUCT_ID = ?
-                   AND PRODUCT_IMAGE_ID IN (${placeholders})
+                 AND PRODUCT_IMAGE_ID IN (${placeholders})
                  FOR UPDATE`,
                 [PRODUCT_ID, ...imageIds]
             );
 
             if (existingRows.length !== imageIds.length) {
                 const error = new Error(
-                    "One or more image IDs were not found for the given product"
+                    "One or more image IDs were not found"
                 );
                 error.statusCode = 404;
                 throw error;
@@ -564,6 +927,7 @@ router.put(
             const oldImagePaths = [];
 
             for (let i = 0; i < imageIds.length; i++) {
+
                 const imageId = imageIds[i];
                 const existing = existingMap.get(imageId);
 
@@ -580,7 +944,7 @@ router.put(
                     `UPDATE o_product_image
                      SET IMAGE_PATH = ?
                      WHERE PRODUCT_IMAGE_ID = ?
-                       AND PRODUCT_ID = ?`,
+                     AND PRODUCT_ID = ?`,
                     [uploaded.key, imageId, PRODUCT_ID]
                 );
 
@@ -612,19 +976,16 @@ router.put(
             );
 
             await connection.commit();
+
             committed = true;
             transactionStarted = false;
 
-            await deleteS3Objects(
-                oldImagePaths.filter((oldPath, index) =>
-                    oldPath &&
-                    oldPath !== updatedImages[index].IMAGE_PATH
-                )
-            );
+            await deleteS3Objects(oldImagePaths);
 
             return res.status(200).json({
                 status: true,
                 message: "Product images updated successfully",
+
                 data: {
                     PRODUCT_ID: Number(PRODUCT_ID),
                     updatedImages,
@@ -636,38 +997,27 @@ router.put(
             });
 
         } catch (error) {
+
             console.error("Product Images Update Error:", error);
 
             if (connection && transactionStarted) {
-                try {
-                    await connection.rollback();
-                } catch (rollbackError) {
-                    console.error(
-                        "Rollback Error:",
-                        rollbackError.message
-                    );
-                }
+                await connection.rollback();
             }
 
-            if (!committed && uploadedKeys.length > 0) {
+            if (!committed) {
                 await deleteS3Objects(uploadedKeys);
             }
 
             return res.status(error.statusCode || 500).json({
                 status: false,
-                message:
-                    error.sqlMessage ||
-                    error.message ||
-                    "Failed to update product images"
+                message: error.sqlMessage || error.message
             });
 
         } finally {
+
             if (connection) connection.release();
 
-            cleanupTempFiles([
-                ...images,
-                ...videos
-            ]);
+            cleanupTempFiles([...images, ...videos]);
         }
     }
 );
@@ -681,9 +1031,11 @@ router.delete(
     "/images/delete",
     authenticateToken,
     async (req, res) => {
+
         let connection;
 
         try {
+
             const {
                 PRODUCT_ID,
                 PRODUCT_IMAGE_ID
@@ -700,24 +1052,20 @@ router.delete(
             }
 
             connection = await db.getConnection();
+
             await connection.beginTransaction();
 
             const [existingRows] = await connection.query(
-                `SELECT
-                    PRODUCT_IMAGE_ID,
-                    PRODUCT_ID,
-                    IMAGE_PATH
+                `SELECT PRODUCT_IMAGE_ID, PRODUCT_ID, IMAGE_PATH
                  FROM o_product_image
                  WHERE PRODUCT_IMAGE_ID = ?
-                   AND PRODUCT_ID = ?
+                 AND PRODUCT_ID = ?
                  FOR UPDATE`,
                 [PRODUCT_IMAGE_ID, PRODUCT_ID]
             );
 
             if (existingRows.length === 0) {
-                const error = new Error(
-                    "Image not found for the given product"
-                );
+                const error = new Error("Image not found for the given product");
                 error.statusCode = 404;
                 throw error;
             }
@@ -727,7 +1075,7 @@ router.delete(
             await connection.query(
                 `DELETE FROM o_product_image
                  WHERE PRODUCT_IMAGE_ID = ?
-                   AND PRODUCT_ID = ?`,
+                 AND PRODUCT_ID = ?`,
                 [PRODUCT_IMAGE_ID, PRODUCT_ID]
             );
 
@@ -760,6 +1108,7 @@ router.delete(
             return res.status(200).json({
                 status: true,
                 message: "Product image deleted successfully",
+
                 data: {
                     PRODUCT_ID: Number(PRODUCT_ID),
                     PRODUCT_IMAGE_ID: Number(PRODUCT_IMAGE_ID),
@@ -772,37 +1121,32 @@ router.delete(
             });
 
         } catch (error) {
+
             console.error("Product Image Delete Error:", error);
 
             if (connection) {
                 try {
                     await connection.rollback();
                 } catch (rollbackError) {
-                    console.error(
-                        "Rollback Error:",
-                        rollbackError.message
-                    );
+                    console.error("Rollback Error:", rollbackError.message);
                 }
             }
 
             return res.status(error.statusCode || 500).json({
                 status: false,
-                message:
-                    error.sqlMessage ||
-                    error.message ||
-                    "Failed to delete product image"
+                message: error.sqlMessage || error.message
             });
 
         } finally {
+
             if (connection) connection.release();
         }
     }
 );
 
 // ==========================================
-// UPDATE MULTIPLE PRODUCT VIDEOS
+// UPDATE SELECTED PRODUCT VIDEOS
 // PUT /api/products/videos/update
-// PRODUCT_VIDEO_IDS = JSON ARRAY
 // ==========================================
 
 router.put(
@@ -810,6 +1154,7 @@ router.put(
     authenticateToken,
     mediaUpload,
     async (req, res) => {
+
         let connection;
         let transactionStarted = false;
         let committed = false;
@@ -819,26 +1164,25 @@ router.put(
         const videos = req.files?.videos || [];
 
         try {
+
             const { PRODUCT_ID, PRODUCT_VIDEO_IDS } = req.body;
 
             if (!isValidId(PRODUCT_ID)) {
-                return res.status(400).json({
-                    status: false,
-                    message: "Valid PRODUCT_ID is required"
-                });
+                const error = new Error("Valid PRODUCT_ID is required");
+                error.statusCode = 400;
+                throw error;
             }
 
             let videoIds;
 
             try {
-                videoIds = typeof PRODUCT_VIDEO_IDS === "string"
-                    ? JSON.parse(PRODUCT_VIDEO_IDS)
-                    : PRODUCT_VIDEO_IDS;
+                videoIds = JSON.parse(PRODUCT_VIDEO_IDS);
             } catch (error) {
-                return res.status(400).json({
-                    status: false,
-                    message: "PRODUCT_VIDEO_IDS must be a valid JSON array"
-                });
+                const validationError = new Error(
+                    "PRODUCT_VIDEO_IDS must be a valid JSON array"
+                );
+                validationError.statusCode = 400;
+                throw validationError;
             }
 
             if (
@@ -846,29 +1190,31 @@ router.put(
                 videoIds.length === 0 ||
                 !videoIds.every(isValidId)
             ) {
-                return res.status(400).json({
-                    status: false,
-                    message: "PRODUCT_VIDEO_IDS must contain one or more valid video IDs"
-                });
+                const error = new Error(
+                    "PRODUCT_VIDEO_IDS must contain valid video IDs"
+                );
+                error.statusCode = 400;
+                throw error;
             }
 
             videoIds = videoIds.map(Number);
 
             if (new Set(videoIds).size !== videoIds.length) {
-                return res.status(400).json({
-                    status: false,
-                    message: "Duplicate PRODUCT_VIDEO_IDS are not allowed"
-                });
+                const error = new Error("Duplicate video IDs are not allowed");
+                error.statusCode = 400;
+                throw error;
             }
 
             if (videos.length !== videoIds.length || images.length > 0) {
-                return res.status(400).json({
-                    status: false,
-                    message: "Upload exactly one video for each ID in PRODUCT_VIDEO_IDS using the videos field"
-                });
+                const error = new Error(
+                    "Upload exactly one video for each ID using the videos field"
+                );
+                error.statusCode = 400;
+                throw error;
             }
 
             connection = await db.getConnection();
+
             await connection.beginTransaction();
             transactionStarted = true;
 
@@ -878,14 +1224,14 @@ router.put(
                 `SELECT PRODUCT_VIDEO_ID, PRODUCT_ID, VIDEO_PATH
                  FROM o_product_video
                  WHERE PRODUCT_ID = ?
-                   AND PRODUCT_VIDEO_ID IN (${placeholders})
+                 AND PRODUCT_VIDEO_ID IN (${placeholders})
                  FOR UPDATE`,
                 [PRODUCT_ID, ...videoIds]
             );
 
             if (existingRows.length !== videoIds.length) {
                 const error = new Error(
-                    "One or more video IDs were not found for the given product"
+                    "One or more video IDs were not found"
                 );
                 error.statusCode = 404;
                 throw error;
@@ -902,6 +1248,7 @@ router.put(
             const oldVideoPaths = [];
 
             for (let i = 0; i < videoIds.length; i++) {
+
                 const videoId = videoIds[i];
                 const existing = existingMap.get(videoId);
 
@@ -918,7 +1265,7 @@ router.put(
                     `UPDATE o_product_video
                      SET VIDEO_PATH = ?
                      WHERE PRODUCT_VIDEO_ID = ?
-                       AND PRODUCT_ID = ?`,
+                     AND PRODUCT_ID = ?`,
                     [uploaded.key, videoId, PRODUCT_ID]
                 );
 
@@ -950,19 +1297,16 @@ router.put(
             );
 
             await connection.commit();
+
             committed = true;
             transactionStarted = false;
 
-            await deleteS3Objects(
-                oldVideoPaths.filter((oldPath, index) =>
-                    oldPath &&
-                    oldPath !== updatedVideos[index].VIDEO_PATH
-                )
-            );
+            await deleteS3Objects(oldVideoPaths);
 
             return res.status(200).json({
                 status: true,
                 message: "Product videos updated successfully",
+
                 data: {
                     PRODUCT_ID: Number(PRODUCT_ID),
                     updatedVideos,
@@ -974,38 +1318,27 @@ router.put(
             });
 
         } catch (error) {
+
             console.error("Product Videos Update Error:", error);
 
             if (connection && transactionStarted) {
-                try {
-                    await connection.rollback();
-                } catch (rollbackError) {
-                    console.error(
-                        "Rollback Error:",
-                        rollbackError.message
-                    );
-                }
+                await connection.rollback();
             }
 
-            if (!committed && uploadedKeys.length > 0) {
+            if (!committed) {
                 await deleteS3Objects(uploadedKeys);
             }
 
             return res.status(error.statusCode || 500).json({
                 status: false,
-                message:
-                    error.sqlMessage ||
-                    error.message ||
-                    "Failed to update product videos"
+                message: error.sqlMessage || error.message
             });
 
         } finally {
+
             if (connection) connection.release();
 
-            cleanupTempFiles([
-                ...images,
-                ...videos
-            ]);
+            cleanupTempFiles([...images, ...videos]);
         }
     }
 );
@@ -1019,9 +1352,11 @@ router.delete(
     "/videos/delete",
     authenticateToken,
     async (req, res) => {
+
         let connection;
 
         try {
+
             const {
                 PRODUCT_ID,
                 PRODUCT_VIDEO_ID
@@ -1038,24 +1373,20 @@ router.delete(
             }
 
             connection = await db.getConnection();
+
             await connection.beginTransaction();
 
             const [existingRows] = await connection.query(
-                `SELECT
-                    PRODUCT_VIDEO_ID,
-                    PRODUCT_ID,
-                    VIDEO_PATH
+                `SELECT PRODUCT_VIDEO_ID, PRODUCT_ID, VIDEO_PATH
                  FROM o_product_video
                  WHERE PRODUCT_VIDEO_ID = ?
-                   AND PRODUCT_ID = ?
+                 AND PRODUCT_ID = ?
                  FOR UPDATE`,
                 [PRODUCT_VIDEO_ID, PRODUCT_ID]
             );
 
             if (existingRows.length === 0) {
-                const error = new Error(
-                    "Video not found for the given product"
-                );
+                const error = new Error("Video not found for the given product");
                 error.statusCode = 404;
                 throw error;
             }
@@ -1065,7 +1396,7 @@ router.delete(
             await connection.query(
                 `DELETE FROM o_product_video
                  WHERE PRODUCT_VIDEO_ID = ?
-                   AND PRODUCT_ID = ?`,
+                 AND PRODUCT_ID = ?`,
                 [PRODUCT_VIDEO_ID, PRODUCT_ID]
             );
 
@@ -1098,6 +1429,7 @@ router.delete(
             return res.status(200).json({
                 status: true,
                 message: "Product video deleted successfully",
+
                 data: {
                     PRODUCT_ID: Number(PRODUCT_ID),
                     PRODUCT_VIDEO_ID: Number(PRODUCT_VIDEO_ID),
@@ -1110,118 +1442,39 @@ router.delete(
             });
 
         } catch (error) {
+
             console.error("Product Video Delete Error:", error);
 
             if (connection) {
                 try {
                     await connection.rollback();
                 } catch (rollbackError) {
-                    console.error(
-                        "Rollback Error:",
-                        rollbackError.message
-                    );
+                    console.error("Rollback Error:", rollbackError.message);
                 }
             }
 
             return res.status(error.statusCode || 500).json({
                 status: false,
-                message:
-                    error.sqlMessage ||
-                    error.message ||
-                    "Failed to delete product video"
+                message: error.sqlMessage || error.message
             });
 
         } finally {
+
             if (connection) connection.release();
         }
     }
 );
 
 // ==========================================
-// UPDATE PRODUCT
-// PUT /api/products/update
-// ==========================================
-
-router.put("/update", authenticateToken, async (req, res) => {
-    try {
-        const {
-            PRODUCT_ID,
-            PRODUCT_NAME,
-            CATEGORY_ID,
-            SUB_CATEGORY_ID,
-            BRAND_ID,
-            PRODUCT_IMAGE,
-            PRODUCT_VIDEO,
-            PRODUCT_DESCRIPTION,
-            HSN_CODE,
-            TAX_RATE,
-            SELLING_PRICE,
-            PRICE,
-            DISCOUNT,
-            STOCK_QUANTITY,
-            MINIMUM_ORDER_QUANTITY,
-            MAXIMUM_ORDER_QUANTITY,
-            WEIGHT,
-            LENGTH,
-            WIDTH,
-            HEIGHT,
-            SELLER_ID
-        } = req.body;
-
-        const UPDATED_BY = req.user.USER_ID;
-
-        const [result] = await db.query(
-            "CALL sp_m_products_update(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            [
-                PRODUCT_ID,
-                PRODUCT_NAME,
-                CATEGORY_ID,
-                SUB_CATEGORY_ID,
-                BRAND_ID,
-                PRODUCT_IMAGE,
-                PRODUCT_VIDEO,
-                PRODUCT_DESCRIPTION,
-                HSN_CODE,
-                TAX_RATE,
-                SELLING_PRICE,
-                PRICE,
-                DISCOUNT,
-                STOCK_QUANTITY,
-                MINIMUM_ORDER_QUANTITY,
-                MAXIMUM_ORDER_QUANTITY,
-                WEIGHT,
-                LENGTH,
-                WIDTH,
-                HEIGHT,
-                SELLER_ID,
-                UPDATED_BY
-            ]
-        );
-
-        res.status(200).json({
-            status: true,
-            message: "Product updated successfully",
-            data: result[0] || []
-        });
-
-    } catch (error) {
-        console.error("Product Update Error:", error);
-
-        res.status(500).json({
-            status: false,
-            message: error.sqlMessage || "Failed to update product"
-        });
-    }
-});
-
-// ==========================================
 // GET PRODUCTS
 // GET /api/products/get
-// RETURNS PRODUCT + IMAGES + VIDEOS + VARIANTS
+// PRODUCT + VARIANTS + IMAGES + VIDEOS
 // ==========================================
 
 router.get("/get", async (req, res) => {
+
     try {
+
         const {
             PRODUCT_ID = "-1",
             CATEGORY_ID = "-1",
@@ -1233,12 +1486,17 @@ router.get("/get", async (req, res) => {
         } = req.query;
 
         let loginType = "CUSTOMER";
+
         const authHeader = req.headers.authorization;
 
         if (authHeader && authHeader.startsWith("Bearer ")) {
+
             await new Promise((resolve, reject) => {
+
                 authenticateToken(req, res, (error) => {
+
                     if (error) return reject(error);
+
                     resolve();
                 });
             });
@@ -1249,7 +1507,9 @@ router.get("/get", async (req, res) => {
                 req.user.ROLE ||
                 ""
             ).trim().toUpperCase();
+
         } else {
+
             loginType = "CUSTOMER";
         }
 
@@ -1275,10 +1535,13 @@ router.get("/get", async (req, res) => {
         );
 
         const rows = result[0] || [];
+
         const productMap = new Map();
 
         for (const row of rows) {
+
             if (!productMap.has(row.PRODUCT_ID)) {
+
                 const {
                     VARIANT_ID,
                     ...productDetails
@@ -1293,6 +1556,7 @@ router.get("/get", async (req, res) => {
             }
 
             if (row.VARIANT_ID !== null) {
+
                 const {
                     PRODUCT_ID,
                     PRODUCT_NAME,
@@ -1324,6 +1588,7 @@ router.get("/get", async (req, res) => {
         const productIds = Array.from(productMap.keys());
 
         if (productIds.length > 0) {
+
             const placeholders = productIds.map(() => "?").join(",");
 
             const [imageRows] = await db.query(
@@ -1349,7 +1614,9 @@ router.get("/get", async (req, res) => {
             );
 
             for (const image of imageRows) {
+
                 if (productMap.has(image.PRODUCT_ID)) {
+
                     productMap.get(image.PRODUCT_ID).IMAGES.push({
                         PRODUCT_IMAGE_ID: image.PRODUCT_IMAGE_ID,
                         IMAGE_PATH: image.IMAGE_PATH,
@@ -1361,7 +1628,9 @@ router.get("/get", async (req, res) => {
             }
 
             for (const video of videoRows) {
+
                 if (productMap.has(video.PRODUCT_ID)) {
+
                     productMap.get(video.PRODUCT_ID).VIDEOS.push({
                         PRODUCT_VIDEO_ID: video.PRODUCT_VIDEO_ID,
                         VIDEO_PATH: video.VIDEO_PATH,
@@ -1380,6 +1649,7 @@ router.get("/get", async (req, res) => {
         });
 
     } catch (error) {
+
         console.error("Product Get Error:", error);
 
         if (res.headersSent) return;
@@ -1392,43 +1662,50 @@ router.get("/get", async (req, res) => {
 });
 
 // ==========================================
-// DELETE PRODUCT (SOFT DELETE)
+// DELETE PRODUCT - SOFT DELETE
 // DELETE /api/products/delete
 // ==========================================
 
-router.delete("/delete", authenticateToken, async (req, res) => {
-    try {
-        const {
-            PRODUCT_ID,
-            CATEGORY_ID,
-            SUB_CATEGORY_ID,
-            BRAND_ID
-        } = req.body;
+router.delete(
+    "/delete",
+    authenticateToken,
+    async (req, res) => {
 
-        const [result] = await db.query(
-            "CALL sp_m_products_delete(?,?,?,?)",
-            [
+        try {
+
+            const {
                 PRODUCT_ID,
                 CATEGORY_ID,
                 SUB_CATEGORY_ID,
                 BRAND_ID
-            ]
-        );
+            } = req.body;
 
-        res.status(200).json({
-            status: true,
-            message: "Product deactivated successfully",
-            data: result[0] || []
-        });
+            const [result] = await db.query(
+                "CALL sp_m_products_delete(?,?,?,?)",
+                [
+                    PRODUCT_ID,
+                    CATEGORY_ID,
+                    SUB_CATEGORY_ID,
+                    BRAND_ID
+                ]
+            );
 
-    } catch (error) {
-        console.error("Product Delete Error:", error);
+            return res.status(200).json({
+                status: true,
+                message: "Product deactivated successfully",
+                data: result[0] || []
+            });
 
-        res.status(500).json({
-            status: false,
-            message: error.sqlMessage || "Failed to deactivate product"
-        });
+        } catch (error) {
+
+            console.error("Product Delete Error:", error);
+
+            return res.status(500).json({
+                status: false,
+                message: error.sqlMessage || "Failed to deactivate product"
+            });
+        }
     }
-});
+);
 
 module.exports = router;
