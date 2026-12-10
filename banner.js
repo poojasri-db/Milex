@@ -22,7 +22,11 @@ const s3 = require("./s3");
 const BUCKET = process.env.AWS_S3_BUCKET || "shiftfills";
 const FOLDER = "home-banners";
 
-const ALLOWED_BANNER_TYPES = ["hero_slider", "promo_card"];
+const ALLOWED_BANNER_TYPES = [
+    "hero_slider",
+    "promo_card",
+    "category"
+];
 
 // ==========================================
 // MULTER CONFIGURATION
@@ -181,7 +185,7 @@ router.post(
             if (!validateBannerType(BANNER_TYPE)) {
                 return res.status(400).json({
                     STATUS: "FAILURE",
-                    MESSAGE: "BANNER_TYPE must be hero_slider or promo_card"
+                    MESSAGE: "BANNER_TYPE must be hero_slider, promo_card or category"
                 });
             }
 
@@ -305,7 +309,7 @@ router.put(
             ) {
                 return res.status(400).json({
                     STATUS: "FAILURE",
-                    MESSAGE: "BANNER_TYPE must be hero_slider or promo_card"
+                    MESSAGE: "BANNER_TYPE must be hero_slider, promo_card or category"
                 });
             }
 
