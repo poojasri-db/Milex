@@ -1031,14 +1031,9 @@ router.get("/get", authenticateToken, async (req, res) => {
 
 router.delete("/delete", authenticateToken, async (req, res) => {
     try {
-        const {
-            SELLER_ID
-        } = getTokenDetails(req);
+        const { SELLER_ID } = getTokenDetails(req);
 
-        const {
-            VARIANT_ID,
-            PRODUCT_ID
-        } = req.body;
+        const { VARIANT_ID, PRODUCT_ID } = req.body;
 
         if (!VARIANT_ID || !PRODUCT_ID) {
             return res.status(400).json({
@@ -1060,11 +1055,12 @@ router.delete("/delete", authenticateToken, async (req, res) => {
             });
         }
 
+        // Correct parameter order: PRODUCT_ID first, VARIANT_ID second
         await db.query(
             `CALL sp_o_product_variant_delete(?, ?)`,
             [
-                Number(VARIANT_ID),
-                Number(PRODUCT_ID)
+                Number(PRODUCT_ID),
+                Number(VARIANT_ID)
             ]
         );
 
