@@ -88,6 +88,7 @@ const charts = require("./charts");
 const support = require("./support");
 const logo = require("./logo");
 const gstin = require("./gstin");
+const deals = require("./deals");
 
 
 // ==========================================
@@ -155,6 +156,7 @@ app.use("/api/charts", charts);
 app.use("/api/support", support);
 app.use("/api/logo", logo);
 app.use("/api/gstin", gstin);
+app.use("/api/deals", deals);
 
 
 // ==========================================
