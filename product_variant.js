@@ -928,28 +928,108 @@ router.put(
 // GET /api/product-variant/get
 // =====================================================
 
-router.get("/get", authenticateToken, async (req, res) => {
+// ==========================================
+// GET PRODUCT VARIANTS
+// GET /api/product_variant/get
+// PRODUCT VARIANTS + IMAGES + VIDEOS
+// CUSTOMER: PUBLIC ACCESS
+// SELLER: OWN PRODUCTS ONLY
+// ADMIN: CAN FILTER BY SELLER_ID
+// ==========================================
+
+router.get("/get", async (req, res) => {
     try {
-        const {
-            SELLER_ID
-        } = getTokenDetails(req);
 
         const {
             PRODUCT_ID = "-1",
             VARIANT_ID = "-1",
+            SELLER_ID = "-1",
             LIMIT = 10,
             OFFSET = 0
         } = req.query;
 
+        let loginType = "CUSTOMER";
+        let FINAL_SELLER_ID = SELLER_ID;
+
+        // ==========================================
+        // OPTIONAL TOKEN AUTHENTICATION
+        // ==========================================
+
+        const authHeader = req.headers.authorization;
+
+        if (authHeader && authHeader.startsWith("Bearer ")) {
+
+            await new Promise((resolve, reject) => {
+
+                authenticateToken(req, res, (error) => {
+
+                    if (error) {
+                        return reject(error);
+                    }
+
+                    resolve();
+                });
+            });
+
+            loginType = String(
+                req.user?.LOGIN_TYPE ||
+                req.user?.USER_TYPE ||
+                req.user?.ROLE ||
+                ""
+            ).trim().toUpperCase();
+
+        } else {
+            loginType = "CUSTOMER";
+        }
+
+        // ==========================================
+        // LOGIN TYPE VALIDATION
+        // ==========================================
+
+        if (!["CUSTOMER", "SELLER", "ADMIN"].includes(loginType)) {
+            return res.status(403).json({
+                success: false,
+                message: "Invalid or unauthorized login type"
+            });
+        }
+
+        // ==========================================
+        // SELLER ID VALIDATION
+        // ==========================================
+
+        if (loginType === "SELLER") {
+
+            FINAL_SELLER_ID = req.user?.SELLER_ID;
+
+            if (
+                !FINAL_SELLER_ID ||
+                !Number.isSafeInteger(Number(FINAL_SELLER_ID)) ||
+                Number(FINAL_SELLER_ID) <= 0
+            ) {
+                return res.status(403).json({
+                    success: false,
+                    message: "SELLER_ID is missing from authentication token"
+                });
+            }
+        }
+
+        // ==========================================
+        // PAGINATION
+        // ==========================================
+
         const limit = Math.max(1, Number(LIMIT) || 10);
         const offset = Math.max(0, Number(OFFSET) || 0);
+
+        // ==========================================
+        // GET PRODUCT VARIANTS
+        // ==========================================
 
         const [result] = await db.query(
             `CALL sp_o_product_variant_get(?, ?, ?, ?, ?)`,
             [
                 PRODUCT_ID,
                 VARIANT_ID,
-                SELLER_ID,
+                FINAL_SELLER_ID,
                 limit,
                 offset
             ]
@@ -965,11 +1045,21 @@ router.get("/get", authenticateToken, async (req, res) => {
             });
         }
 
-        const variantIds = variants.map(row =>
-            Number(row.VARIANT_ID)
-        );
+        // ==========================================
+        // GET VARIANT IDS
+        // ==========================================
+
+        const variantIds = [
+            ...new Set(
+                variants.map(row => Number(row.VARIANT_ID))
+            )
+        ];
 
         const placeholders = variantIds.map(() => "?").join(",");
+
+        // ==========================================
+        // GET VARIANT IMAGES
+        // ==========================================
 
         const [images] = await db.query(
             `SELECT
@@ -982,6 +1072,10 @@ router.get("/get", authenticateToken, async (req, res) => {
              ORDER BY VARIANT_IMAGE_ID DESC`,
             variantIds
         );
+
+        // ==========================================
+        // GET VARIANT VIDEOS
+        // ==========================================
 
         const [videos] = await db.query(
             `SELECT
@@ -996,7 +1090,12 @@ router.get("/get", authenticateToken, async (req, res) => {
             variantIds
         );
 
+        // ==========================================
+        // MAP VARIANTS + IMAGES + VIDEOS
+        // ==========================================
+
         const data = variants.map(variant => ({
+
             ...variant,
 
             IMAGES: images.filter(image =>
@@ -1008,7 +1107,12 @@ router.get("/get", authenticateToken, async (req, res) => {
                 Number(video.VARIANT_ID) ===
                 Number(variant.VARIANT_ID)
             )
+
         }));
+
+        // ==========================================
+        // SUCCESS RESPONSE
+        // ==========================================
 
         return res.status(200).json({
             success: true,
@@ -1017,12 +1121,23 @@ router.get("/get", authenticateToken, async (req, res) => {
         });
 
     } catch (error) {
-        return res.status(500).json({
+
+        console.error("Product Variant Get Error:", error);
+
+        if (res.headersSent) return;
+
+        return res.status(
+            error.name === "JsonWebTokenError" ||
+            error.name === "TokenExpiredError"
+                ? 401
+                : 500
+        ).json({
             success: false,
-            message: error.message
+            message: error.sqlMessage || error.message
         });
     }
 });
+
 
 // =====================================================
 // DELETE VARIANT
