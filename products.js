@@ -337,31 +337,34 @@ router.post(
 
             await connection.beginTransaction();
 
-            const [result] = await connection.query(
-                "CALL sp_m_products_insert(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                [
-                    PRODUCT_NAME,
-                    CATEGORY_ID,
-                    SUB_CATEGORY_ID,
-                    BRAND_ID,
-                    null,
-                    null,
-                    PRODUCT_DESCRIPTION,
-                    HSN_CODE,
-                    TAX_RATE,
-                    SELLING_PRICE,
-                    PRICE,
-                    DISCOUNT,
-                    STOCK_QUANTITY,
-                    MINIMUM_ORDER_QUANTITY,
-                    MAXIMUM_ORDER_QUANTITY,
-                    WEIGHT,
-                    LENGTH,
-                    HEIGHT,
-                    SELLER_ID,
-                    CREATED_BY
-                ]
-            );
+            
+const [result] = await connection.query(
+    "CALL sp_m_products_insert(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    [
+        PRODUCT_NAME,
+        CATEGORY_ID,
+        SUB_CATEGORY_ID,
+        BRAND_ID,
+        null,
+        null,
+        PRODUCT_DESCRIPTION,
+        HSN_CODE,
+        TAX_RATE,
+        SELLING_PRICE,
+        PRICE,
+        DISCOUNT,
+        STOCK_QUANTITY,
+        MINIMUM_ORDER_QUANTITY,
+        MAXIMUM_ORDER_QUANTITY,
+        WEIGHT,
+        LENGTH,
+        WIDTH,
+        HEIGHT,
+        SELLER_ID,
+        CREATED_BY
+    ]
+);
+
 
             const product = extractProduct(result);
 
