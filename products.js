@@ -274,6 +274,8 @@ function validateFileSizes(images = []) {
 // ==========================================
 // INSERT PRODUCT
 // POST /api/products/insert
+// PROTECTED API
+// SELLER_ID TAKEN FROM TOKEN
 // ==========================================
 
 router.post(
@@ -310,11 +312,19 @@ router.post(
                 WEIGHT,
                 LENGTH,
                 WIDTH,
-                HEIGHT,
-                SELLER_ID
+                HEIGHT
             } = req.body;
 
+            // Get SELLER_ID and CREATED_BY from token
+            const SELLER_ID = req.user.SELLER_ID;
             const CREATED_BY = req.user.USER_ID;
+
+            if (!SELLER_ID) {
+                return res.status(401).json({
+                    status: false,
+                    message: "Seller ID not found in authentication token"
+                });
+            }
 
             connection = await db.getConnection();
 
