@@ -199,6 +199,7 @@ async function checkVariant(productId, variantId) {
 // PROTECTED API
 // ==========================================
 
+
 router.post("/insert", authenticateToken, async (req, res) => {
     let connection;
     let transactionStarted = false;
@@ -231,27 +232,39 @@ router.post("/insert", authenticateToken, async (req, res) => {
             });
         }
 
-        if (!Array.isArray(SIZE) || SIZE.length === 0) {
+        // SIZE is optional
+        let sizeIds = [];
+
+        if (Array.isArray(SIZE)) {
+            sizeIds = SIZE.map(Number);
+
+            if (sizeIds.some(id => !Number.isInteger(id) || id <= 0)) {
+                return res.status(400).json({
+                    status: "FAILURE",
+                    message: "Every SIZE_ID must be a valid positive integer"
+                });
+            }
+
+            if (new Set(sizeIds).size !== sizeIds.length) {
+                return res.status(400).json({
+                    status: "FAILURE",
+                    message: "Duplicate SIZE_ID values are not allowed"
+                });
+            }
+        } else if (
+            SIZE !== undefined &&
+            SIZE !== null &&
+            SIZE !== ""
+        ) {
             return res.status(400).json({
                 status: "FAILURE",
-                message: "SIZE must be a non-empty array of SIZE_ID values"
+                message: "SIZE must be an array of SIZE_ID values or null"
             });
         }
 
-        const sizeIds = SIZE.map(Number);
-
-        if (sizeIds.some(id => !Number.isInteger(id) || id <= 0)) {
-            return res.status(400).json({
-                status: "FAILURE",
-                message: "Every SIZE_ID must be a valid positive integer"
-            });
-        }
-
-        if (new Set(sizeIds).size !== sizeIds.length) {
-            return res.status(400).json({
-                status: "FAILURE",
-                message: "Duplicate SIZE_ID values are not allowed"
-            });
+        // No size means insert one variant with NULL SIZE
+        if (sizeIds.length === 0) {
+            sizeIds = [null];
         }
 
         connection = await db.getConnection();
@@ -322,11 +335,13 @@ router.post("/insert", authenticateToken, async (req, res) => {
     }
 });
 
+
 // ==========================================
 // UPDATE PRODUCT VARIANT
 // PUT /api/product-variant/update
 // PROTECTED API
 // ==========================================
+
 
 router.put("/update", authenticateToken, async (req, res) => {
     try {
@@ -355,24 +370,38 @@ router.put("/update", authenticateToken, async (req, res) => {
             });
         }
 
+        // SIZE is optional
+        let sizeId = null;
+
+        if (SIZE !== undefined && SIZE !== null && SIZE !== "") {
+            sizeId = Number(SIZE);
+
+            if (!Number.isInteger(sizeId) || sizeId <= 0) {
+                return res.status(400).json({
+                    status: "FAILURE",
+                    message: "SIZE must be a valid positive integer or null"
+                });
+            }
+        }
+
         const [result] = await db.query(
             "CALL sp_o_product_variant_update(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 VARIANT_ID,
-                VARIANT_NAME,
-                BARCODE,
-                SIZE,
-                COLOR,
-                MATERIAL,
-                WEIGHT,
-                PRICE,
-                STOCK_QUANTITY,
-                VARIANT_IMAGE,
+                VARIANT_NAME ?? null,
+                BARCODE ?? null,
+                sizeId,
+                COLOR ?? null,
+                MATERIAL ?? null,
+                WEIGHT ?? null,
+                PRICE ?? null,
+                STOCK_QUANTITY ?? null,
+                VARIANT_IMAGE ?? null,
                 PRODUCT_ID,
-                SELLER_ID,
-                SELLER_NAME,
-                STATUS,
-                UPDATED_BY
+                SELLER_ID ?? null,
+                SELLER_NAME ?? null,
+                STATUS ?? null,
+                UPDATED_BY ?? null
             ]
         );
 
@@ -391,6 +420,7 @@ router.put("/update", authenticateToken, async (req, res) => {
         });
     }
 });
+
 
 // ==========================================
 // GET PRODUCT VARIANT WITH PAGINATION
