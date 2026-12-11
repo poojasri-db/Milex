@@ -1,4 +1,3 @@
-
 const express = require("express");
 const router = express.Router();
 
@@ -316,10 +315,18 @@ router.post(
             } = req.body;
 
             // Get SELLER_ID and CREATED_BY from token
-            const SELLER_ID = req.user.SELLER_ID;
-            const CREATED_BY = req.user.USER_ID;
+            const user = req.user;
 
-            if (!SELLER_ID) {
+            const SELLER_ID = Number(
+                user.SELLER_ID ??
+                user.seller_id ??
+                user.SELLERID ??
+                user.sellerId
+            );
+
+            const CREATED_BY = user.USER_ID;
+
+            if (!Number.isSafeInteger(SELLER_ID) || SELLER_ID <= 0) {
                 return res.status(401).json({
                     status: false,
                     message: "Seller ID not found in authentication token"
@@ -350,7 +357,6 @@ router.post(
                     MAXIMUM_ORDER_QUANTITY,
                     WEIGHT,
                     LENGTH,
-                    WIDTH,
                     HEIGHT,
                     SELLER_ID,
                     CREATED_BY
