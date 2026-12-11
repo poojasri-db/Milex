@@ -1,4 +1,3 @@
-
 const express = require("express");
 const router = express.Router();
 
@@ -275,6 +274,7 @@ function validateFileSizes(images = []) {
 // INSERT PRODUCT
 // POST /api/products/insert
 // PROTECTED API
+// SELLER_ID TAKEN FROM TOKEN
 // ==========================================
 
 router.post(
@@ -314,29 +314,22 @@ router.post(
                 HEIGHT
             } = req.body;
 
-            // Get SELLER_ID based on login type
+            // Get SELLER_ID and CREATED_BY from token
             const user = req.user;
-            const USER_TYPE = String(user.USER_TYPE || "").trim().toUpperCase();
 
-            let SELLER_ID;
-
-            if (USER_TYPE === "SELLER") {
-                SELLER_ID = Number(user.SELLER_ID);
-            } else if (USER_TYPE === "ADMIN") {
-                SELLER_ID = Number(req.body.SELLER_ID);
-            } else {
-                return res.status(403).json({
-                    status: false,
-                    message: "You are not authorized to insert products"
-                });
-            }
+            const SELLER_ID = Number(
+                user.SELLER_ID ??
+                user.seller_id ??
+                user.SELLERID ??
+                user.sellerId
+            );
 
             const CREATED_BY = user.USER_ID;
 
             if (!Number.isSafeInteger(SELLER_ID) || SELLER_ID <= 0) {
-                return res.status(400).json({
+                return res.status(401).json({
                     status: false,
-                    message: "Valid SELLER_ID is required"
+                    message: "Seller ID not found in authentication token"
                 });
             }
 
@@ -344,32 +337,34 @@ router.post(
 
             await connection.beginTransaction();
 
-            const [result] = await connection.query(
-                "CALL sp_m_products_insert(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                [
-                    PRODUCT_NAME,
-                    CATEGORY_ID,
-                    SUB_CATEGORY_ID,
-                    BRAND_ID,
-                    null,
-                    null,
-                    PRODUCT_DESCRIPTION,
-                    HSN_CODE,
-                    TAX_RATE,
-                    SELLING_PRICE,
-                    PRICE,
-                    DISCOUNT,
-                    STOCK_QUANTITY,
-                    MINIMUM_ORDER_QUANTITY,
-                    MAXIMUM_ORDER_QUANTITY,
-                    WEIGHT,
-                    LENGTH,
-                    WIDTH,
-                    HEIGHT,
-                    SELLER_ID,
-                    CREATED_BY
-                ]
-            );
+            
+const [result] = await connection.query(
+    "CALL sp_m_products_insert(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    [
+        PRODUCT_NAME,
+        CATEGORY_ID,
+        SUB_CATEGORY_ID,
+        BRAND_ID,
+        null,
+        null,
+        PRODUCT_DESCRIPTION,
+        HSN_CODE,
+        TAX_RATE,
+        SELLING_PRICE,
+        PRICE,
+        DISCOUNT,
+        STOCK_QUANTITY,
+        MINIMUM_ORDER_QUANTITY,
+        MAXIMUM_ORDER_QUANTITY,
+        WEIGHT,
+        LENGTH,
+        WIDTH,
+        HEIGHT,
+        SELLER_ID,
+        CREATED_BY
+    ]
+);
+
 
             const product = extractProduct(result);
 
@@ -502,6 +497,7 @@ router.post(
         }
     }
 );
+
 // ==========================================
 // UPDATE PRODUCT
 // PUT /api/products/update
@@ -548,30 +544,10 @@ router.put(
                 LENGTH,
                 WIDTH,
                 HEIGHT,
-                SELLER_ID: REQUEST_SELLER_ID
+                SELLER_ID
             } = req.body;
 
-            const USER_TYPE = String(req.user.USER_TYPE || "").trim().toUpperCase();
-            let FINAL_SELLER_ID;
-
-            if (USER_TYPE === "SELLER") {
-                FINAL_SELLER_ID = Number(req.user.SELLER_ID);
-            } else if (USER_TYPE === "ADMIN") {
-                FINAL_SELLER_ID = Number(REQUEST_SELLER_ID);
-            } else {
-                return res.status(403).json({
-                    status: false,
-                    message: "You are not authorized to update products"
-                });
-            }
-
             const UPDATED_BY = req.user.USER_ID;
-
-            if (!isValidId(FINAL_SELLER_ID)) {
-                const error = new Error("Valid SELLER_ID is required");
-                error.statusCode = 400;
-                throw error;
-            }
 
             if (!isValidId(PRODUCT_ID)) {
                 const error = new Error("Valid PRODUCT_ID is required");
@@ -589,7 +565,6 @@ router.put(
             const [productRows] = await connection.query(
                 `SELECT
                     PRODUCT_ID,
-                    SELLER_ID,
                     PRODUCT_IMAGE,
                     PRODUCT_VIDEO
                  FROM m_products
@@ -605,24 +580,6 @@ router.put(
             }
 
             const existingProduct = productRows[0];
-
-            if (
-                USER_TYPE === "SELLER" &&
-                Number(existingProduct.SELLER_ID) !== FINAL_SELLER_ID
-            ) {
-                const error = new Error("You are not authorized to update this product");
-                error.statusCode = 403;
-                throw error;
-            }
-
-            if (
-                USER_TYPE === "ADMIN" &&
-                Number(existingProduct.SELLER_ID) !== FINAL_SELLER_ID
-            ) {
-                const error = new Error("Product does not belong to the selected SELLER_ID");
-                error.statusCode = 400;
-                throw error;
-            }
 
             // GET EXISTING IMAGES
 
@@ -737,7 +694,7 @@ router.put(
                     LENGTH,
                     WIDTH,
                     HEIGHT,
-                    FINAL_SELLER_ID,
+                    SELLER_ID,
                     UPDATED_BY
                 ]
             );
@@ -882,6 +839,7 @@ router.put(
         }
     }
 );
+
 // ==========================================
 // UPDATE SELECTED PRODUCT IMAGES
 // PUT /api/products/images/update
@@ -1204,6 +1162,7 @@ router.delete(
         }
     }
 );
+
 // ==========================================
 // UPDATE SELECTED PRODUCT VIDEOS
 // PUT /api/products/videos/update
@@ -1524,6 +1483,7 @@ router.delete(
         }
     }
 );
+
 // ==========================================
 // GET PRODUCTS
 // GET /api/products/get
