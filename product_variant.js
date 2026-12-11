@@ -15,194 +15,218 @@ const {
 
 const { Upload } = require("@aws-sdk/lib-storage");
 
-// ==========================================
-// AWS S3 CONFIGURATION
-// ==========================================
+// =====================================================
+// AWS CONFIGURATION
+// =====================================================
 
 const AWS_REGION = process.env.AWS_REGION || "ap-south-1";
 const BUCKET_NAME = process.env.AWS_S3_BUCKET || "shiftfills";
 
-const s3 = new S3Client({ region: AWS_REGION });
+const s3 = new S3Client({
+    region: AWS_REGION
+});
 
-// ==========================================
-// IMAGE MULTER CONFIGURATION
-// ==========================================
+// =====================================================
+// TOKEN DETAILS
+// =====================================================
 
-const storage = multer.memoryStorage();
+function getTokenDetails(req) {
+    const user = req.user || {};
 
-const imageFileFilter = (req, file, callback) => {
-    if (!file.mimetype || !file.mimetype.startsWith("image/")) {
-        return callback(new Error("Only image files are allowed"));
+    const sellerId =
+        user.SELLER_ID ??
+        user.seller_id ??
+        user.SELLERID ??
+        user.sellerId;
+
+    const userId =
+        user.USER_ID ??
+        user.user_id ??
+        user.ID ??
+        user.id ??
+        user.userId;
+
+    const sellerName =
+        user.SELLER_NAME ??
+        user.seller_name ??
+        user.sellerName ??
+        null;
+
+    if (!sellerId || !Number.isInteger(Number(sellerId))) {
+        throw new Error("SELLER_ID is missing from authentication token");
     }
 
-    callback(null, true);
-};
+    if (!userId || !Number.isInteger(Number(userId))) {
+        throw new Error("USER_ID is missing from authentication token");
+    }
 
-const upload = multer({
-    storage,
-    fileFilter: imageFileFilter,
+    return {
+        SELLER_ID: Number(sellerId),
+        USER_ID: Number(userId),
+        SELLER_NAME: sellerName
+    };
+}
+
+// =====================================================
+// MULTER CONFIGURATION
+// =====================================================
+
+const imageStorage = multer.memoryStorage();
+
+const imageUpload = multer({
+    storage: imageStorage,
     limits: {
         fileSize: 10 * 1024 * 1024,
         files: 20
+    },
+    fileFilter: (req, file, cb) => {
+        if (!file.mimetype.startsWith("image/")) {
+            return cb(new Error("Only image files are allowed"));
+        }
+
+        cb(null, true);
     }
 });
 
-const handleMultipleImages = (req, res, next) => {
-    upload.array("images", 20)(req, res, error => {
-        if (error) {
-            return res.status(400).json({
-                status: "FAILURE",
-                message: error.message
-            });
-        }
+const videoStorage = multer.memoryStorage();
 
-        next();
-    });
-};
-
-const handleSingleImage = (req, res, next) => {
-    upload.single("images")(req, res, error => {
-        if (error) {
-            return res.status(400).json({
-                status: "FAILURE",
-                message: error.message
-            });
-        }
-
-        next();
-    });
-};
-
-// ==========================================
-// COMBINED IMAGE + VIDEO MULTER
-// ==========================================
-
-const variantMediaUpload = multer({
-    storage: multer.memoryStorage(),
-
-    fileFilter: (req, file, callback) => {
-        const imageFields = [
-            "images",
-            "new_images"
-        ];
-
-        const videoFields = [
-            "videos",
-            "new_videos"
-        ];
-
-        const isInsertImage = /^images_(null|\d+)$/.test(file.fieldname);
-        const isInsertVideo = /^videos_(null|\d+)$/.test(file.fieldname);
-
-        if (
-            imageFields.includes(file.fieldname) ||
-            isInsertImage
-        ) {
-            if (!file.mimetype?.startsWith("image/")) {
-                return callback(
-                    new Error("Only image files are allowed in image fields")
-                );
-            }
-
-            return callback(null, true);
-        }
-
-        if (
-            videoFields.includes(file.fieldname) ||
-            isInsertVideo
-        ) {
-            if (!file.mimetype?.startsWith("video/")) {
-                return callback(
-                    new Error("Only video files are allowed in video fields")
-                );
-            }
-
-            return callback(null, true);
-        }
-
-        return callback(
-            new Error(`Invalid media field name: ${file.fieldname}`)
-        );
+const videoUpload = multer({
+    storage: videoStorage,
+    limits: {
+        fileSize: 100 * 1024 * 1024,
+        files: 20
     },
+    fileFilter: (req, file, cb) => {
+        if (!file.mimetype.startsWith("video/")) {
+            return cb(new Error("Only video files are allowed"));
+        }
 
+        cb(null, true);
+    }
+});
+
+// Combined upload middleware for variant insert/update.
+const combinedUpload = multer({
+    storage: multer.memoryStorage(),
     limits: {
         fileSize: 100 * 1024 * 1024,
         files: 40
     }
 });
 
-const handleVariantMedia = (req, res, next) => {
-    if (!req.is("multipart/form-data")) {
-        req.files = [];
-        return next();
-    }
-
-    variantMediaUpload.any()(req, res, error => {
-        if (error) {
+function handleVariantMedia(req, res, next) {
+    combinedUpload.any()(req, res, (err) => {
+        if (err) {
             return res.status(400).json({
-                status: "FAILURE",
-                message: error.message
+                success: false,
+                message: err.message
             });
         }
 
-        // Image maximum size: 10 MB.
-        for (const file of req.files || []) {
-            if (
-                file.mimetype.startsWith("image/") &&
-                file.size > 10 * 1024 * 1024
-            ) {
+        const files = req.files || [];
+
+        let imageCount = 0;
+        let videoCount = 0;
+
+        for (const file of files) {
+            const field = file.fieldname;
+
+            const isImageField =
+                /^images_(\d+|null)$/.test(field) ||
+                field === "images" ||
+                field === "new_images";
+
+            const isVideoField =
+                /^videos_(\d+|null)$/.test(field) ||
+                field === "videos" ||
+                field === "new_videos";
+
+            if (!isImageField && !isVideoField) {
                 return res.status(400).json({
-                    status: "FAILURE",
-                    message: `Image ${file.originalname} exceeds the 10 MB limit`
+                    success: false,
+                    message: `Invalid media field: ${field}`
                 });
+            }
+
+            if (isImageField) {
+                if (!file.mimetype.startsWith("image/")) {
+                    return res.status(400).json({
+                        success: false,
+                        message: `${field} accepts only image files`
+                    });
+                }
+
+                if (file.size > 10 * 1024 * 1024) {
+                    return res.status(400).json({
+                        success: false,
+                        message: "Image size cannot exceed 10 MB"
+                    });
+                }
+
+                imageCount++;
+            }
+
+            if (isVideoField) {
+                if (!file.mimetype.startsWith("video/")) {
+                    return res.status(400).json({
+                        success: false,
+                        message: `${field} accepts only video files`
+                    });
+                }
+
+                videoCount++;
             }
         }
 
-        next();
-    });
-};
-
-// ==========================================
-// VIDEO MULTER CONFIGURATION
-// ==========================================
-
-const videoFileFilter = (req, file, callback) => {
-    if (!file.mimetype || !file.mimetype.startsWith("video/")) {
-        return callback(new Error("Only video files are allowed"));
-    }
-
-    callback(null, true);
-};
-
-const videoUpload = multer({
-    storage: multer.memoryStorage(),
-    fileFilter: videoFileFilter,
-    limits: {
-        fileSize: 100 * 1024 * 1024,
-        files: 20
-    }
-});
-
-const handleVariantVideos = (req, res, next) => {
-    if (!req.is("multipart/form-data")) {
-        return next();
-    }
-
-    videoUpload.any()(req, res, error => {
-        if (error) {
+        if (imageCount > 20 || videoCount > 20) {
             return res.status(400).json({
-                status: "FAILURE",
-                message: error.message
+                success: false,
+                message: "Maximum 20 images and 20 videos are allowed"
             });
         }
 
         next();
     });
-};
+}
 
-// ==========================================
-// S3 HELPER FUNCTIONS
-// ==========================================
+// =====================================================
+// COMMON HELPERS
+// =====================================================
+
+function parseJsonArray(value, fieldName) {
+    if (value === undefined || value === null || value === "") {
+        return [];
+    }
+
+    let parsed = value;
+
+    if (typeof value === "string") {
+        try {
+            parsed = JSON.parse(value);
+        } catch (error) {
+            throw new Error(`${fieldName} must be a valid JSON array`);
+        }
+    }
+
+    if (!Array.isArray(parsed)) {
+        throw new Error(`${fieldName} must be an array`);
+    }
+
+    return parsed;
+}
+
+function validateIds(ids, fieldName) {
+    const parsed = ids.map(Number);
+
+    if (
+        parsed.some(id => !Number.isInteger(id) || id <= 0) ||
+        new Set(parsed).size !== parsed.length
+    ) {
+        throw new Error(`${fieldName} contains invalid or duplicate IDs`);
+    }
+
+    return parsed;
+}
 
 function getPublicUrl(key) {
     const encodedKey = key
@@ -213,50 +237,40 @@ function getPublicUrl(key) {
     return `https://${BUCKET_NAME}.s3.${AWS_REGION}.amazonaws.com/${encodedKey}`;
 }
 
-function getS3Key(fileUrl) {
-    if (!fileUrl) return null;
+function getS3Key(url) {
+    if (!url) return null;
 
     try {
-        const url = new URL(fileUrl);
+        const parsed = new URL(url);
 
         const expectedHost =
             `${BUCKET_NAME}.s3.${AWS_REGION}.amazonaws.com`;
 
-        if (url.hostname !== expectedHost) return null;
+        if (parsed.hostname !== expectedHost) {
+            return null;
+        }
 
-        return decodeURIComponent(url.pathname.substring(1));
-
+        return decodeURIComponent(parsed.pathname.substring(1));
     } catch (error) {
         return null;
     }
 }
 
-// ==========================================
-// IMAGE S3 FUNCTIONS
-// ==========================================
+async function uploadToS3(file, productId, variantId, type) {
+    const allowedExtensions = type === "images"
+        ? [".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"]
+        : [".mp4", ".mov", ".webm", ".m4v", ".avi"];
 
-async function uploadImageToS3(file, productId, variantId) {
-    const extension = path.extname(file.originalname || "").toLowerCase();
+    const ext = path.extname(file.originalname).toLowerCase();
 
-    const allowedExtensions = [
-        ".jpg",
-        ".jpeg",
-        ".png",
-        ".webp",
-        ".gif",
-        ".avif"
-    ];
-
-    const safeExtension = allowedExtensions.includes(extension)
-        ? extension
-        : "";
-
-    const fileName = `${crypto.randomUUID()}${safeExtension}`;
+    if (!allowedExtensions.includes(ext)) {
+        throw new Error(`Unsupported ${type} file extension: ${ext}`);
+    }
 
     const key =
-        `products/${productId}/variants/${variantId}/images/${fileName}`;
+        `products/${productId}/variants/${variantId}/${type}/${crypto.randomUUID()}${ext}`;
 
-    const uploadTask = new Upload({
+    const upload = new Upload({
         client: s3,
         params: {
             Bucket: BUCKET_NAME,
@@ -266,195 +280,85 @@ async function uploadImageToS3(file, productId, variantId) {
         }
     });
 
-    await uploadTask.done();
+    await upload.done();
 
-    return {
-        key,
-        url: getPublicUrl(key)
-    };
+    return getPublicUrl(key);
 }
 
-async function deleteS3Image(imageUrl) {
-    const key = getS3Key(imageUrl);
+async function deleteS3File(url) {
+    const key = getS3Key(url);
 
-    if (!key) return false;
+    if (!key) return;
 
-    await s3.send(
-        new DeleteObjectCommand({
-            Bucket: BUCKET_NAME,
-            Key: key
-        })
-    );
-
-    return true;
+    await s3.send(new DeleteObjectCommand({
+        Bucket: BUCKET_NAME,
+        Key: key
+    }));
 }
 
-async function deleteUploadedS3Images(images) {
-    for (const image of images) {
+async function cleanupUploadedFiles(urls) {
+    for (const url of urls) {
         try {
-            await deleteS3Image(image.url);
+            await deleteS3File(url);
         } catch (error) {
-            console.error("S3 IMAGE CLEANUP ERROR:", error.message);
+            console.error("S3 cleanup error:", error.message);
         }
     }
 }
 
-// ==========================================
-// VIDEO S3 FUNCTIONS
-// ==========================================
-
-async function uploadVideoToS3(file, productId, variantId) {
-    const extension = path.extname(file.originalname || "").toLowerCase();
-
-    const allowedExtensions = [
-        ".mp4",
-        ".mov",
-        ".webm",
-        ".m4v",
-        ".avi"
-    ];
-
-    if (!allowedExtensions.includes(extension)) {
-        throw new Error(
-            `Unsupported video format: ${extension || "unknown"}`
-        );
-    }
-
-    const fileName = `${crypto.randomUUID()}${extension}`;
-
-    const key =
-        `products/${productId}/variants/${variantId}/videos/${fileName}`;
-
-    const uploadTask = new Upload({
-        client: s3,
-        params: {
-            Bucket: BUCKET_NAME,
-            Key: key,
-            Body: file.buffer,
-            ContentType: file.mimetype
-        }
-    });
-
-    await uploadTask.done();
-
-    return {
-        key,
-        url: getPublicUrl(key)
-    };
-}
-
-async function deleteS3Video(videoUrl) {
-    const key = getS3Key(videoUrl);
-
-    if (!key) return false;
-
-    await s3.send(
-        new DeleteObjectCommand({
-            Bucket: BUCKET_NAME,
-            Key: key
-        })
-    );
-
-    return true;
-}
-
-async function deleteUploadedS3Videos(videos) {
-    for (const video of videos) {
-        try {
-            await deleteS3Video(video.url);
-        } catch (error) {
-            console.error("S3 VIDEO CLEANUP ERROR:", error.message);
-        }
-    }
-}
-
-// ==========================================
-// COMMON HELPERS
-// ==========================================
-
-async function checkVariant(productId, variantId) {
-    const [rows] = await db.query(
-        `SELECT VARIANT_ID, PRODUCT_ID
+async function checkVariant(productId, variantId, sellerId, connection = db) {
+    const [rows] = await connection.query(
+        `SELECT VARIANT_ID
          FROM o_product_variant
          WHERE VARIANT_ID = ?
-         AND PRODUCT_ID = ?`,
-        [variantId, productId]
+           AND PRODUCT_ID = ?
+           AND SELLER_ID = ?`,
+        [variantId, productId, sellerId]
     );
 
     return rows.length > 0;
 }
 
-function parseJsonArray(value, fieldName) {
-    if (Array.isArray(value)) return value;
+function getFilesByField(files, fieldName) {
+    return (files || []).filter(file => file.fieldname === fieldName);
+}
 
-    if (typeof value === "string") {
-        try {
-            const parsed = JSON.parse(value);
+function getVariantInsertId(result) {
+    const rows = result?.[0] || [];
 
-            if (Array.isArray(parsed)) return parsed;
+    const row = rows.find(item =>
+        item.VARIANT_ID !== undefined
+    );
 
-            throw new Error();
-        } catch (error) {
-            throw new Error(`${fieldName} must be a valid JSON array`);
-        }
+    if (row) return Number(row.VARIANT_ID);
+
+    if (result?.insertId) {
+        return Number(result.insertId);
     }
 
-    throw new Error(`${fieldName} must be an array`);
+    return null;
 }
 
-async function insertVariantImage(connection, variantId, imageUrl) {
-    const [result] = await connection.query(
-        `INSERT INTO o_product_variant_image
-         (VARIANT_ID, IMAGE_PATH)
-         VALUES (?, ?)`,
-        [variantId, imageUrl]
-    );
-
-    return {
-        VARIANT_IMAGE_ID: result.insertId,
-        VARIANT_ID: variantId,
-        IMAGE_PATH: imageUrl
-    };
-}
-
-async function insertVariantVideo(
-    connection,
-    variantId,
-    videoUrl,
-    createdBy
-) {
-    const [result] = await connection.query(
-        `INSERT INTO o_product_variant_video
-         (VARIANT_ID, VIDEO_PATH, CREATED_BY)
-         VALUES (?, ?, ?)`,
-        [variantId, videoUrl, createdBy ?? null]
-    );
-
-    return {
-        VARIANT_VIDEO_ID: result.insertId,
-        VARIANT_ID: variantId,
-        VIDEO_PATH: videoUrl
-    };
-}
-
-// ==========================================
-// INSERT VARIANT + MULTIPLE IMAGES + VIDEOS
+// =====================================================
+// INSERT VARIANT + MULTIPLE IMAGES + MULTIPLE VIDEOS
 // POST /api/product-variant/insert
-// PROTECTED API
-// ==========================================
+// =====================================================
 
 router.post(
     "/insert",
     authenticateToken,
     handleVariantMedia,
     async (req, res) => {
+        const uploadedFiles = [];
         let connection;
-        let transactionStarted = false;
-
-        const uploadedImages = [];
-        const uploadedVideos = [];
 
         try {
+            const {
+                SELLER_ID,
+                USER_ID,
+                SELLER_NAME
+            } = getTokenDetails(req);
+
             const {
                 VARIANT_NAME,
                 BARCODE,
@@ -465,195 +369,189 @@ router.post(
                 PRICE,
                 STOCK_QUANTITY,
                 VARIANT_IMAGE,
-                PRODUCT_ID,
-                SELLER_ID,
-                SELLER_NAME,
-                CREATED_BY
-            } = req.body || {};
+                PRODUCT_ID
+            } = req.body;
 
-            if (
-                !PRODUCT_ID ||
-                !Number.isInteger(Number(PRODUCT_ID)) ||
-                Number(PRODUCT_ID) <= 0
-            ) {
+            if (!PRODUCT_ID || Number(PRODUCT_ID) <= 0) {
                 return res.status(400).json({
-                    status: "FAILURE",
+                    success: false,
                     message: "Valid PRODUCT_ID is required"
                 });
             }
 
-            let sizeIds = [];
-
-            if (SIZE !== undefined && SIZE !== null && SIZE !== "") {
-                sizeIds = parseJsonArray(SIZE, "SIZE").map(Number);
-
-                if (sizeIds.some(id =>
-                    !Number.isInteger(id) || id <= 0
-                )) {
-                    return res.status(400).json({
-                        status: "FAILURE",
-                        message: "Every SIZE_ID must be a valid positive integer"
-                    });
-                }
-
-                if (new Set(sizeIds).size !== sizeIds.length) {
-                    return res.status(400).json({
-                        status: "FAILURE",
-                        message: "Duplicate SIZE_ID values are not allowed"
-                    });
-                }
-            }
-
-            if (sizeIds.length === 0) {
-                sizeIds = [null];
-            }
-
             const productId = Number(PRODUCT_ID);
+
+            let sizes = parseJsonArray(SIZE, "SIZE");
+
+            if (sizes.length === 0) {
+                sizes = [null];
+            }
+
+            sizes = sizes.map(size => {
+                if (
+                    size === null ||
+                    size === "" ||
+                    size === "null"
+                ) {
+                    return null;
+                }
+
+                const id = Number(size);
+
+                if (!Number.isInteger(id) || id <= 0) {
+                    throw new Error("Invalid SIZE value");
+                }
+
+                return id;
+            });
+
+            if (new Set(sizes).size !== sizes.length) {
+                throw new Error("Duplicate SIZE values are not allowed");
+            }
+
             const files = req.files || [];
 
-            const allowedFields = new Set();
-
-            for (const sizeId of sizeIds) {
-                const suffix = sizeId === null ? "null" : sizeId;
-
-                allowedFields.add(`images_${suffix}`);
-                allowedFields.add(`videos_${suffix}`);
-            }
-
+            // Validate media fields against requested sizes.
             for (const file of files) {
-                if (!allowedFields.has(file.fieldname)) {
-                    return res.status(400).json({
-                        status: "FAILURE",
-                        message:
-                            `Invalid field name: ${file.fieldname}. ` +
-                            "Use images_SIZE_ID or videos_SIZE_ID."
-                    });
+                const match = file.fieldname.match(
+                    /^(images|videos)_(\d+|null)$/
+                );
+
+                if (!match) {
+                    throw new Error(
+                        "Insert media fields must use images_SIZE_ID, videos_SIZE_ID, images_null or videos_null"
+                    );
+                }
+
+                const sizeValue = match[2] === "null"
+                    ? null
+                    : Number(match[2]);
+
+                if (!sizes.includes(sizeValue)) {
+                    throw new Error(
+                        `Media field ${file.fieldname} does not match any requested SIZE`
+                    );
                 }
             }
 
             connection = await db.getConnection();
-
             await connection.beginTransaction();
-            transactionStarted = true;
 
             const insertedVariants = [];
 
-            for (const sizeId of sizeIds) {
+            for (const sizeId of sizes) {
                 const [result] = await connection.query(
-                    `CALL sp_o_product_variant_insert(
-                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-                    )`,
+                    `CALL sp_o_product_variant_insert(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                     [
-                        VARIANT_NAME ?? null,
-                        BARCODE ?? null,
+                        VARIANT_NAME || null,
+                        BARCODE || null,
                         sizeId,
-                        COLOR ?? null,
-                        MATERIAL ?? null,
-                        WEIGHT ?? null,
-                        PRICE ?? null,
-                        STOCK_QUANTITY ?? null,
-                        VARIANT_IMAGE ?? null,
+                        COLOR || null,
+                        MATERIAL || null,
+                        WEIGHT || null,
+                        PRICE || 0,
+                        STOCK_QUANTITY || 0,
+                        VARIANT_IMAGE || null,
                         productId,
-                        SELLER_ID ?? null,
-                        SELLER_NAME ?? null,
-                        CREATED_BY ?? null
+                        SELLER_ID,
+                        SELLER_NAME,
+                        USER_ID
                     ]
                 );
 
-                const insertedData = result?.[0]?.[0];
+                const variantId = getVariantInsertId(result);
 
-                if (!insertedData?.VARIANT_ID) {
+                if (!variantId) {
                     throw new Error(
-                        `Variant insertion failed for SIZE_ID ${sizeId}`
+                        "Unable to retrieve inserted VARIANT_ID. Check sp_o_product_variant_insert output."
                     );
                 }
 
-                const variantId = Number(insertedData.VARIANT_ID);
-
-                const suffix = sizeId === null ? "null" : sizeId;
-
-                const variantFiles = files.filter(file =>
-                    file.fieldname === `images_${suffix}` ||
-                    file.fieldname === `videos_${suffix}`
+                const variantImages = files.filter(file =>
+                    file.fieldname ===
+                    `images_${sizeId === null ? "null" : sizeId}`
                 );
 
-                const savedImages = [];
-                const savedVideos = [];
+                const variantVideos = files.filter(file =>
+                    file.fieldname ===
+                    `videos_${sizeId === null ? "null" : sizeId}`
+                );
 
-                // Insert multiple images.
-                for (const file of variantFiles.filter(file =>
-                    file.fieldname === `images_${suffix}`
-                )) {
-                    const uploaded = await uploadImageToS3(
+                const insertedImages = [];
+                const insertedVideos = [];
+
+                for (const file of variantImages) {
+                    const imageUrl = await uploadToS3(
                         file,
                         productId,
-                        variantId
-                    );
-
-                    uploadedImages.push(uploaded);
-
-                    const saved = await insertVariantImage(
-                        connection,
                         variantId,
-                        uploaded.url
+                        "images"
                     );
 
-                    savedImages.push(saved);
+                    uploadedFiles.push(imageUrl);
+
+                    const [imageResult] = await connection.query(
+                        `INSERT INTO o_product_variant_image
+                         (VARIANT_ID, IMAGE_PATH)
+                         VALUES (?, ?)`,
+                        [variantId, imageUrl]
+                    );
+
+                    insertedImages.push({
+                        VARIANT_IMAGE_ID: imageResult.insertId,
+                        IMAGE_PATH: imageUrl
+                    });
                 }
 
-                // Insert multiple videos.
-                for (const file of variantFiles.filter(file =>
-                    file.fieldname === `videos_${suffix}`
-                )) {
-                    const uploaded = await uploadVideoToS3(
+                for (const file of variantVideos) {
+                    const videoUrl = await uploadToS3(
                         file,
                         productId,
-                        variantId
-                    );
-
-                    uploadedVideos.push(uploaded);
-
-                    const saved = await insertVariantVideo(
-                        connection,
                         variantId,
-                        uploaded.url,
-                        CREATED_BY
+                        "videos"
                     );
 
-                    savedVideos.push(saved);
+                    uploadedFiles.push(videoUrl);
+
+                    const [videoResult] = await connection.query(
+                        `INSERT INTO o_product_variant_video
+                         (VARIANT_ID, VIDEO_PATH, CREATED_BY)
+                         VALUES (?, ?, ?)`,
+                        [variantId, videoUrl, USER_ID]
+                    );
+
+                    insertedVideos.push({
+                        VARIANT_VIDEO_ID: videoResult.insertId,
+                        VIDEO_PATH: videoUrl
+                    });
                 }
 
                 insertedVariants.push({
-                    ...insertedData,
-                    IMAGES: savedImages,
-                    VIDEOS: savedVideos
+                    VARIANT_ID: variantId,
+                    SIZE: sizeId,
+                    IMAGES: insertedImages,
+                    VIDEOS: insertedVideos
                 });
             }
 
             await connection.commit();
-            transactionStarted = false;
 
-            return res.status(200).json({
-                status: "SUCCESS",
-                message: "Variants, images and videos inserted successfully",
-                PRODUCT_ID: productId,
-                total_variants: insertedVariants.length,
+            return res.status(201).json({
+                success: true,
+                message: "Product variant(s) inserted successfully",
                 data: insertedVariants
             });
 
         } catch (error) {
-            if (connection && transactionStarted) {
+            if (connection) {
                 await connection.rollback();
             }
 
-            await deleteUploadedS3Images(uploadedImages);
-            await deleteUploadedS3Videos(uploadedVideos);
+            await cleanupUploadedFiles(uploadedFiles);
 
-            console.error("VARIANT INSERT ERROR:", error);
-
-            return res.status(400).json({
-                status: "FAILURE",
-                message: error.sqlMessage || error.message
+            return res.status(500).json({
+                success: false,
+                message: error.message
             });
 
         } finally {
@@ -662,27 +560,26 @@ router.post(
     }
 );
 
-// ==========================================
-// UPDATE VARIANT + MULTIPLE IMAGES + VIDEOS
+// =====================================================
+// UPDATE VARIANT + REPLACE / ADD IMAGES AND VIDEOS
 // PUT /api/product-variant/update
-// PROTECTED API
-// ==========================================
+// =====================================================
 
 router.put(
     "/update",
     authenticateToken,
     handleVariantMedia,
     async (req, res) => {
+        const uploadedFiles = [];
         let connection;
-        let transactionStarted = false;
-
-        const uploadedImages = [];
-        const uploadedVideos = [];
-
-        const oldImages = [];
-        const oldVideos = [];
 
         try {
+            const {
+                SELLER_ID,
+                USER_ID,
+                SELLER_NAME
+            } = getTokenDetails(req);
+
             const {
                 VARIANT_ID,
                 VARIANT_NAME,
@@ -695,135 +592,93 @@ router.put(
                 STOCK_QUANTITY,
                 VARIANT_IMAGE,
                 PRODUCT_ID,
-                SELLER_ID,
-                SELLER_NAME,
                 STATUS,
-                UPDATED_BY,
                 IMAGE_IDS,
                 VIDEO_IDS
-            } = req.body || {};
+            } = req.body;
 
             if (
                 !VARIANT_ID ||
                 !PRODUCT_ID ||
-                !Number.isInteger(Number(VARIANT_ID)) ||
-                !Number.isInteger(Number(PRODUCT_ID)) ||
                 Number(VARIANT_ID) <= 0 ||
                 Number(PRODUCT_ID) <= 0
             ) {
                 return res.status(400).json({
-                    status: "FAILURE",
-                    message: "Valid VARIANT_ID and PRODUCT_ID are required"
+                    success: false,
+                    message: "VARIANT_ID and PRODUCT_ID are required"
                 });
             }
 
             const variantId = Number(VARIANT_ID);
             const productId = Number(PRODUCT_ID);
+
+            const imageIds = validateIds(
+                parseJsonArray(IMAGE_IDS, "IMAGE_IDS"),
+                "IMAGE_IDS"
+            );
+
+            const videoIds = validateIds(
+                parseJsonArray(VIDEO_IDS, "VIDEO_IDS"),
+                "VIDEO_IDS"
+            );
+
             const files = req.files || [];
 
-            let sizeId = null;
+            const replacementImages = getFilesByField(files, "images");
+            const replacementVideos = getFilesByField(files, "videos");
 
-            if (SIZE !== undefined && SIZE !== null && SIZE !== "") {
-                sizeId = Number(SIZE);
-
-                if (!Number.isInteger(sizeId) || sizeId <= 0) {
-                    return res.status(400).json({
-                        status: "FAILURE",
-                        message: "SIZE must be a valid positive integer"
-                    });
-                }
-            }
-
-            const imageIds = IMAGE_IDS
-                ? parseJsonArray(IMAGE_IDS, "IMAGE_IDS").map(Number)
-                : [];
-
-            const videoIds = VIDEO_IDS
-                ? parseJsonArray(VIDEO_IDS, "VIDEO_IDS").map(Number)
-                : [];
-
-            for (const id of [...imageIds, ...videoIds]) {
-                if (!Number.isInteger(id) || id <= 0) {
-                    return res.status(400).json({
-                        status: "FAILURE",
-                        message: "Invalid image or video ID"
-                    });
-                }
-            }
-
-            if (
-                new Set(imageIds).size !== imageIds.length ||
-                new Set(videoIds).size !== videoIds.length
-            ) {
-                return res.status(400).json({
-                    status: "FAILURE",
-                    message: "Duplicate media IDs are not allowed"
-                });
-            }
-
-            const replacementImages = files.filter(file =>
-                file.fieldname === "images"
-            );
-
-            const replacementVideos = files.filter(file =>
-                file.fieldname === "videos"
-            );
-
-            const newImageFiles = files.filter(file =>
-                file.fieldname === "new_images"
-            );
-
-            const newVideoFiles = files.filter(file =>
-                file.fieldname === "new_videos"
-            );
+            const newImages = getFilesByField(files, "new_images");
+            const newVideos = getFilesByField(files, "new_videos");
 
             if (replacementImages.length !== imageIds.length) {
-                return res.status(400).json({
-                    status: "FAILURE",
-                    message:
-                        "IMAGE_IDS count must match replacement images count"
-                });
+                throw new Error(
+                    "Number of images must match the IMAGE_IDS array"
+                );
             }
 
             if (replacementVideos.length !== videoIds.length) {
-                return res.status(400).json({
-                    status: "FAILURE",
-                    message:
-                        "VIDEO_IDS count must match replacement videos count"
-                });
+                throw new Error(
+                    "Number of videos must match the VIDEO_IDS array"
+                );
             }
 
-            const variantExists = await checkVariant(
-                productId,
-                variantId
-            );
-
-            if (!variantExists) {
-                return res.status(404).json({
-                    status: "FAILURE",
-                    message: "Variant does not exist for this product"
-                });
+            // Insert-style fields are not allowed during update.
+            if (files.some(file =>
+                /^images_(\d+|null)$/.test(file.fieldname) ||
+                /^videos_(\d+|null)$/.test(file.fieldname)
+            )) {
+                throw new Error(
+                    "Use images, videos, new_images or new_videos fields during update"
+                );
             }
 
             connection = await db.getConnection();
-
             await connection.beginTransaction();
-            transactionStarted = true;
 
-            // Fetch existing images.
-            let existingImages = [];
+            const belongsToSeller = await checkVariant(
+                productId,
+                variantId,
+                SELLER_ID,
+                connection
+            );
+
+            if (!belongsToSeller) {
+                throw new Error(
+                    "Variant not found or does not belong to this seller"
+                );
+            }
+
+            let oldImages = [];
+            let oldVideos = [];
 
             if (imageIds.length > 0) {
                 const placeholders = imageIds.map(() => "?").join(",");
 
                 const [rows] = await connection.query(
-                    `SELECT
-                        VARIANT_IMAGE_ID,
-                        VARIANT_ID,
-                        IMAGE_PATH
+                    `SELECT VARIANT_IMAGE_ID, VARIANT_ID, IMAGE_PATH
                      FROM o_product_variant_image
                      WHERE VARIANT_ID = ?
-                     AND VARIANT_IMAGE_ID IN (${placeholders})`,
+                       AND VARIANT_IMAGE_ID IN (${placeholders})`,
                     [variantId, ...imageIds]
                 );
 
@@ -833,27 +688,17 @@ router.put(
                     );
                 }
 
-                existingImages = imageIds.map(id =>
-                    rows.find(row =>
-                        Number(row.VARIANT_IMAGE_ID) === id
-                    )
-                );
+                oldImages = rows;
             }
-
-            // Fetch existing videos.
-            let existingVideos = [];
 
             if (videoIds.length > 0) {
                 const placeholders = videoIds.map(() => "?").join(",");
 
                 const [rows] = await connection.query(
-                    `SELECT
-                        VARIANT_VIDEO_ID,
-                        VARIANT_ID,
-                        VIDEO_PATH
+                    `SELECT VARIANT_VIDEO_ID, VARIANT_ID, VIDEO_PATH
                      FROM o_product_variant_video
                      WHERE VARIANT_ID = ?
-                     AND VARIANT_VIDEO_ID IN (${placeholders})`,
+                       AND VARIANT_VIDEO_ID IN (${placeholders})`,
                     [variantId, ...videoIds]
                 );
 
@@ -863,241 +708,213 @@ router.put(
                     );
                 }
 
-                existingVideos = videoIds.map(id =>
-                    rows.find(row =>
-                        Number(row.VARIANT_VIDEO_ID) === id
-                    )
-                );
+                oldVideos = rows;
             }
 
+            // Preserve the ID order supplied by the client.
+            const orderedOldImages = imageIds.map(id =>
+                oldImages.find(row =>
+                    Number(row.VARIANT_IMAGE_ID) === id
+                )
+            );
+
+            const orderedOldVideos = videoIds.map(id =>
+                oldVideos.find(row =>
+                    Number(row.VARIANT_VIDEO_ID) === id
+                )
+            );
+
             // Upload replacement images.
-            const replacementImageUploads = [];
+            const replacementImageUrls = [];
 
             for (const file of replacementImages) {
-                const uploaded = await uploadImageToS3(
+                const url = await uploadToS3(
                     file,
                     productId,
-                    variantId
+                    variantId,
+                    "images"
                 );
 
-                uploadedImages.push(uploaded);
-                replacementImageUploads.push(uploaded);
+                uploadedFiles.push(url);
+                replacementImageUrls.push(url);
             }
 
             // Upload replacement videos.
-            const replacementVideoUploads = [];
+            const replacementVideoUrls = [];
 
             for (const file of replacementVideos) {
-                const uploaded = await uploadVideoToS3(
+                const url = await uploadToS3(
                     file,
                     productId,
-                    variantId
+                    variantId,
+                    "videos"
                 );
 
-                uploadedVideos.push(uploaded);
-                replacementVideoUploads.push(uploaded);
+                uploadedFiles.push(url);
+                replacementVideoUrls.push(url);
             }
 
-            // Upload additional images.
-            const newImageUploads = [];
+            // Upload new images.
+            const addedImageRows = [];
 
-            for (const file of newImageFiles) {
-                const uploaded = await uploadImageToS3(
+            for (const file of newImages) {
+                const url = await uploadToS3(
                     file,
                     productId,
-                    variantId
+                    variantId,
+                    "images"
                 );
 
-                uploadedImages.push(uploaded);
-                newImageUploads.push(uploaded);
+                uploadedFiles.push(url);
+
+                const [result] = await connection.query(
+                    `INSERT INTO o_product_variant_image
+                     (VARIANT_ID, IMAGE_PATH)
+                     VALUES (?, ?)`,
+                    [variantId, url]
+                );
+
+                addedImageRows.push({
+                    VARIANT_IMAGE_ID: result.insertId,
+                    IMAGE_PATH: url
+                });
             }
 
-            // Upload additional videos.
-            const newVideoUploads = [];
+            // Upload new videos.
+            const addedVideoRows = [];
 
-            for (const file of newVideoFiles) {
-                const uploaded = await uploadVideoToS3(
+            for (const file of newVideos) {
+                const url = await uploadToS3(
                     file,
                     productId,
-                    variantId
+                    variantId,
+                    "videos"
                 );
 
-                uploadedVideos.push(uploaded);
-                newVideoUploads.push(uploaded);
+                uploadedFiles.push(url);
+
+                const [result] = await connection.query(
+                    `INSERT INTO o_product_variant_video
+                     (VARIANT_ID, VIDEO_PATH, CREATED_BY)
+                     VALUES (?, ?, ?)`,
+                    [variantId, url, USER_ID]
+                );
+
+                addedVideoRows.push({
+                    VARIANT_VIDEO_ID: result.insertId,
+                    VIDEO_PATH: url
+                });
             }
 
-            // Update variant details using existing procedure.
-            const [result] = await connection.query(
-                `CALL sp_o_product_variant_update(
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-                )`,
+            // Update variant fields.
+            const sizeId =
+                SIZE === undefined || SIZE === "" || SIZE === "null"
+                    ? null
+                    : Number(SIZE);
+
+            const [updateResult] = await connection.query(
+                `CALL sp_o_product_variant_update(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                     variantId,
-                    VARIANT_NAME ?? null,
-                    BARCODE ?? null,
+                    VARIANT_NAME || null,
+                    BARCODE || null,
                     sizeId,
-                    COLOR ?? null,
-                    MATERIAL ?? null,
-                    WEIGHT ?? null,
-                    PRICE ?? null,
-                    STOCK_QUANTITY ?? null,
-                    VARIANT_IMAGE ?? null,
+                    COLOR || null,
+                    MATERIAL || null,
+                    WEIGHT || null,
+                    PRICE || 0,
+                    STOCK_QUANTITY || 0,
+                    VARIANT_IMAGE || null,
                     productId,
-                    SELLER_ID ?? null,
-                    SELLER_NAME ?? null,
-                    STATUS ?? null,
-                    UPDATED_BY ?? null
+                    SELLER_ID,
+                    SELLER_NAME,
+                    STATUS === undefined ? 1 : STATUS,
+                    USER_ID
                 ]
             );
 
-            // Update existing images.
+            // Replace existing image paths.
             for (let i = 0; i < imageIds.length; i++) {
                 await connection.query(
                     `UPDATE o_product_variant_image
                      SET IMAGE_PATH = ?
                      WHERE VARIANT_IMAGE_ID = ?
-                     AND VARIANT_ID = ?`,
+                       AND VARIANT_ID = ?`,
                     [
-                        replacementImageUploads[i].url,
+                        replacementImageUrls[i],
                         imageIds[i],
                         variantId
                     ]
                 );
-
-                oldImages.push(existingImages[i].IMAGE_PATH);
             }
 
-            // Update existing videos.
+            // Replace existing video paths.
             for (let i = 0; i < videoIds.length; i++) {
                 await connection.query(
                     `UPDATE o_product_variant_video
-                     SET VIDEO_PATH = ?,
-                         UPDATED_BY = ?
+                     SET VIDEO_PATH = ?, UPDATED_BY = ?
                      WHERE VARIANT_VIDEO_ID = ?
-                     AND VARIANT_ID = ?`,
+                       AND VARIANT_ID = ?`,
                     [
-                        replacementVideoUploads[i].url,
-                        UPDATED_BY ?? null,
+                        replacementVideoUrls[i],
+                        USER_ID,
                         videoIds[i],
                         variantId
                     ]
                 );
-
-                oldVideos.push(existingVideos[i].VIDEO_PATH);
-            }
-
-            // Insert additional images.
-            for (const image of newImageUploads) {
-                await insertVariantImage(
-                    connection,
-                    variantId,
-                    image.url
-                );
-            }
-
-            // Insert additional videos.
-            for (const video of newVideoUploads) {
-                await insertVariantVideo(
-                    connection,
-                    variantId,
-                    video.url,
-                    UPDATED_BY
-                );
             }
 
             await connection.commit();
-            transactionStarted = false;
 
-            // Delete old S3 images after DB commit.
-            const oldImageDeleteResults = [];
-
-            for (const url of oldImages) {
-                try {
-                    oldImageDeleteResults.push(
-                        await deleteS3Image(url)
-                    );
-                } catch (error) {
-                    console.error(
-                        "OLD IMAGE S3 DELETE ERROR:",
-                        error.message
-                    );
-
-                    oldImageDeleteResults.push(false);
+            // Delete old S3 files only after successful database commit.
+            for (const row of orderedOldImages) {
+                if (row?.IMAGE_PATH) {
+                    try {
+                        await deleteS3File(row.IMAGE_PATH);
+                    } catch (error) {
+                        console.error(
+                            "Old image S3 deletion failed:",
+                            error.message
+                        );
+                    }
                 }
             }
 
-            // Delete old S3 videos after DB commit.
-            const oldVideoDeleteResults = [];
-
-            for (const url of oldVideos) {
-                try {
-                    oldVideoDeleteResults.push(
-                        await deleteS3Video(url)
-                    );
-                } catch (error) {
-                    console.error(
-                        "OLD VIDEO S3 DELETE ERROR:",
-                        error.message
-                    );
-
-                    oldVideoDeleteResults.push(false);
+            for (const row of orderedOldVideos) {
+                if (row?.VIDEO_PATH) {
+                    try {
+                        await deleteS3File(row.VIDEO_PATH);
+                    } catch (error) {
+                        console.error(
+                            "Old video S3 deletion failed:",
+                            error.message
+                        );
+                    }
                 }
             }
-
-            // Fetch final images.
-            const [imageRows] = await db.query(
-                `SELECT
-                    VARIANT_IMAGE_ID,
-                    VARIANT_ID,
-                    IMAGE_PATH,
-                    CREATED_AT
-                 FROM o_product_variant_image
-                 WHERE VARIANT_ID = ?
-                 ORDER BY VARIANT_IMAGE_ID DESC`,
-                [variantId]
-            );
-
-            // Fetch final videos.
-            const [videoRows] = await db.query(
-                `SELECT
-                    VARIANT_VIDEO_ID,
-                    VARIANT_ID,
-                    VIDEO_PATH,
-                    CREATED_AT,
-                    UPDATED_AT
-                 FROM o_product_variant_video
-                 WHERE VARIANT_ID = ?
-                 ORDER BY VARIANT_VIDEO_ID DESC`,
-                [variantId]
-            );
 
             return res.status(200).json({
-                status: "SUCCESS",
-                message: "Variant, images and videos updated successfully",
-
+                success: true,
+                message: "Product variant updated successfully",
                 data: {
-                    ...(result?.[0]?.[0] || {}),
-                    IMAGES: imageRows,
-                    VIDEOS: videoRows
-                },
-
-                old_image_s3_delete_results: oldImageDeleteResults,
-                old_video_s3_delete_results: oldVideoDeleteResults
+                    VARIANT_ID: variantId,
+                    updated_images: imageIds.length,
+                    updated_videos: videoIds.length,
+                    added_images: addedImageRows,
+                    added_videos: addedVideoRows
+                }
             });
 
         } catch (error) {
-            if (connection && transactionStarted) {
+            if (connection) {
                 await connection.rollback();
             }
 
-            await deleteUploadedS3Images(uploadedImages);
-            await deleteUploadedS3Videos(uploadedVideos);
+            await cleanupUploadedFiles(uploadedFiles);
 
-            console.error("VARIANT UPDATE ERROR:", error);
-
-            return res.status(400).json({
-                status: "FAILURE",
-                message: error.sqlMessage || error.message
+            return res.status(500).json({
+                success: false,
+                message: error.message
             });
 
         } finally {
@@ -1106,65 +923,55 @@ router.put(
     }
 );
 
-// ==========================================
-// GET VARIANTS + ALL IMAGES + ALL VIDEOS
+// =====================================================
+// GET VARIANTS WITH ALL IMAGES AND VIDEOS
 // GET /api/product-variant/get
-// PUBLIC API
-// ==========================================
+// =====================================================
 
-router.get("/get", async (req, res) => {
+router.get("/get", authenticateToken, async (req, res) => {
     try {
-        let {
-            PRODUCT_ID = -1,
-            VARIANT_ID = -1,
-            SELLER_ID = -1,
+        const {
+            SELLER_ID
+        } = getTokenDetails(req);
+
+        const {
+            PRODUCT_ID = "-1",
+            VARIANT_ID = "-1",
             LIMIT = 10,
             OFFSET = 0
         } = req.query;
 
-        PRODUCT_ID = Number(PRODUCT_ID);
-        VARIANT_ID = Number(VARIANT_ID);
-        SELLER_ID = Number(SELLER_ID);
-        LIMIT = Number(LIMIT);
-        OFFSET = Number(OFFSET);
-
-        if (
-            !Number.isInteger(PRODUCT_ID) ||
-            !Number.isInteger(VARIANT_ID) ||
-            !Number.isInteger(SELLER_ID) ||
-            !Number.isInteger(LIMIT) ||
-            !Number.isInteger(OFFSET) ||
-            LIMIT <= 0 ||
-            OFFSET < 0
-        ) {
-            return res.status(400).json({
-                status: "FAILURE",
-                message:
-                    "Invalid PRODUCT_ID, VARIANT_ID, SELLER_ID, LIMIT or OFFSET"
-            });
-        }
+        const limit = Math.max(1, Number(LIMIT) || 10);
+        const offset = Math.max(0, Number(OFFSET) || 0);
 
         const [result] = await db.query(
             `CALL sp_o_product_variant_get(?, ?, ?, ?, ?)`,
-            [PRODUCT_ID, VARIANT_ID, SELLER_ID, LIMIT, OFFSET]
+            [
+                PRODUCT_ID,
+                VARIANT_ID,
+                SELLER_ID,
+                limit,
+                offset
+            ]
         );
 
         const variants = result?.[0] || [];
 
         if (variants.length === 0) {
             return res.status(200).json({
-                status: "SUCCESS",
-                message: "Product variant details fetched successfully",
-                total_variants: 0,
+                success: true,
+                message: "No product variants found",
                 data: []
             });
         }
 
-        const variantIds = variants.map(v => Number(v.VARIANT_ID));
+        const variantIds = variants.map(row =>
+            Number(row.VARIANT_ID)
+        );
+
         const placeholders = variantIds.map(() => "?").join(",");
 
-        // Fetch all images.
-        const [imageRows] = await db.query(
+        const [images] = await db.query(
             `SELECT
                 VARIANT_IMAGE_ID,
                 VARIANT_ID,
@@ -1176,8 +983,7 @@ router.get("/get", async (req, res) => {
             variantIds
         );
 
-        // Fetch all videos.
-        const [videoRows] = await db.query(
+        const [videos] = await db.query(
             `SELECT
                 VARIANT_VIDEO_ID,
                 VARIANT_ID,
@@ -1190,417 +996,345 @@ router.get("/get", async (req, res) => {
             variantIds
         );
 
-        const finalData = variants.map(variant => {
-            const id = Number(variant.VARIANT_ID);
+        const data = variants.map(variant => ({
+            ...variant,
 
-            return {
-                ...variant,
+            IMAGES: images.filter(image =>
+                Number(image.VARIANT_ID) ===
+                Number(variant.VARIANT_ID)
+            ),
 
-                IMAGES: imageRows
-                    .filter(image =>
-                        Number(image.VARIANT_ID) === id
-                    )
-                    .map(image => ({
-                        ...image,
-                        IMAGE_URL: image.IMAGE_PATH
-                    })),
-
-                VIDEOS: videoRows.filter(video =>
-                    Number(video.VARIANT_ID) === id
-                )
-            };
-        });
+            VIDEOS: videos.filter(video =>
+                Number(video.VARIANT_ID) ===
+                Number(variant.VARIANT_ID)
+            )
+        }));
 
         return res.status(200).json({
-            status: "SUCCESS",
-            message:
-                "Product variants with images and videos fetched successfully",
-            total_variants: finalData.length,
-            data: finalData
+            success: true,
+            message: "Product variants fetched successfully",
+            data
         });
 
     } catch (error) {
-        console.error("VARIANT GET ERROR:", error);
-
-        return res.status(400).json({
-            status: "FAILURE",
-            message: error.sqlMessage || error.message
-        });
-    }
-});
-
-// ==========================================
-// DELETE PRODUCT VARIANT
-// DELETE /api/product-variant/delete
-// PROTECTED API
-// ==========================================
-
-router.delete("/delete", authenticateToken, async (req, res) => {
-    try {
-        const {
-            PRODUCT_ID,
-            VARIANT_ID
-        } = req.body || {};
-
-        if (!PRODUCT_ID || !VARIANT_ID) {
-            return res.status(400).json({
-                status: "FAILURE",
-                message: "PRODUCT_ID and VARIANT_ID are required"
-            });
-        }
-
-        const [result] = await db.query(
-            `CALL sp_o_product_variant_delete(?, ?)`,
-            [PRODUCT_ID, VARIANT_ID]
-        );
-
-        return res.status(200).json({
-            status: "SUCCESS",
-            message: "Product variant deleted successfully",
-            data: result[0][0]
-        });
-
-    } catch (error) {
-        console.error("DELETE ERROR:", error);
-
-        return res.status(400).json({
-            status: "FAILURE",
-            message: error.sqlMessage || error.message
+        return res.status(500).json({
+            success: false,
+            message: error.message
         });
     }
 });
 
 // =====================================================
-// INSERT MULTIPLE VARIANT IMAGES
+// DELETE VARIANT
+// DELETE /api/product-variant/delete
+// =====================================================
+
+router.delete("/delete", authenticateToken, async (req, res) => {
+    try {
+        const {
+            SELLER_ID
+        } = getTokenDetails(req);
+
+        const {
+            VARIANT_ID,
+            PRODUCT_ID
+        } = req.body;
+
+        if (!VARIANT_ID || !PRODUCT_ID) {
+            return res.status(400).json({
+                success: false,
+                message: "VARIANT_ID and PRODUCT_ID are required"
+            });
+        }
+
+        const exists = await checkVariant(
+            Number(PRODUCT_ID),
+            Number(VARIANT_ID),
+            SELLER_ID
+        );
+
+        if (!exists) {
+            return res.status(404).json({
+                success: false,
+                message: "Variant not found or does not belong to this seller"
+            });
+        }
+
+        await db.query(
+            `CALL sp_o_product_variant_delete(?, ?)`,
+            [
+                Number(VARIANT_ID),
+                Number(PRODUCT_ID)
+            ]
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "Product variant deleted successfully"
+        });
+
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: error.message
+        });
+    }
+});
+
+// =====================================================
+// LEGACY IMAGE INSERT
 // POST /api/product-variant/images/insert
-// PROTECTED API
 // =====================================================
 
 router.post(
     "/images/insert",
     authenticateToken,
-    handleMultipleImages,
+    imageUpload.array("images", 20),
     async (req, res) => {
-        const uploadedImages = [];
-
-        let connection;
-        let transactionStarted = false;
+        const uploadedFiles = [];
 
         try {
             const {
+                SELLER_ID
+            } = getTokenDetails(req);
+
+            const {
                 PRODUCT_ID,
                 VARIANT_ID
-            } = req.body || {};
+            } = req.body;
 
-            if (
-                !PRODUCT_ID ||
-                !VARIANT_ID ||
-                !Number.isInteger(Number(PRODUCT_ID)) ||
-                !Number.isInteger(Number(VARIANT_ID)) ||
-                Number(PRODUCT_ID) <= 0 ||
-                Number(VARIANT_ID) <= 0
-            ) {
+            if (!PRODUCT_ID || !VARIANT_ID) {
                 return res.status(400).json({
-                    status: "FAILURE",
-                    message: "Valid PRODUCT_ID and VARIANT_ID are required"
+                    success: false,
+                    message: "PRODUCT_ID and VARIANT_ID are required"
                 });
             }
 
-            if (!req.files || req.files.length === 0) {
-                return res.status(400).json({
-                    status: "FAILURE",
-                    message:
-                        "Please upload at least one image using field name images"
-                });
-            }
-
-            const productId = Number(PRODUCT_ID);
-            const variantId = Number(VARIANT_ID);
-
-            const variantExists = await checkVariant(
-                productId,
-                variantId
+            const exists = await checkVariant(
+                Number(PRODUCT_ID),
+                Number(VARIANT_ID),
+                SELLER_ID
             );
 
-            if (!variantExists) {
+            if (!exists) {
                 return res.status(404).json({
-                    status: "FAILURE",
-                    message: "Variant does not exist for this product"
+                    success: false,
+                    message: "Variant not found"
                 });
             }
 
-            for (const file of req.files) {
-                const uploaded = await uploadImageToS3(
+            const inserted = [];
+
+            for (const file of req.files || []) {
+                const url = await uploadToS3(
                     file,
-                    productId,
-                    variantId
+                    Number(PRODUCT_ID),
+                    Number(VARIANT_ID),
+                    "images"
                 );
 
-                uploadedImages.push(uploaded);
-            }
+                uploadedFiles.push(url);
 
-            connection = await db.getConnection();
-
-            await connection.beginTransaction();
-            transactionStarted = true;
-
-            const insertedImages = [];
-
-            for (const image of uploadedImages) {
-                const saved = await insertVariantImage(
-                    connection,
-                    variantId,
-                    image.url
+                const [result] = await db.query(
+                    `INSERT INTO o_product_variant_image
+                     (VARIANT_ID, IMAGE_PATH)
+                     VALUES (?, ?)`,
+                    [VARIANT_ID, url]
                 );
 
-                insertedImages.push(saved);
+                inserted.push({
+                    VARIANT_IMAGE_ID: result.insertId,
+                    IMAGE_PATH: url
+                });
             }
 
-            await connection.commit();
-            transactionStarted = false;
-
-            return res.status(200).json({
-                status: "SUCCESS",
-                message: "Variant images uploaded successfully",
-                PRODUCT_ID: productId,
-                VARIANT_ID: variantId,
-                total_images: insertedImages.length,
-                data: insertedImages
+            return res.status(201).json({
+                success: true,
+                message: "Variant images inserted successfully",
+                data: inserted
             });
 
         } catch (error) {
-            if (connection && transactionStarted) {
-                await connection.rollback();
-            }
+            await cleanupUploadedFiles(uploadedFiles);
 
-            await deleteUploadedS3Images(uploadedImages);
-
-            console.error("VARIANT IMAGE INSERT ERROR:", error);
-
-            return res.status(400).json({
-                status: "FAILURE",
-                message: error.sqlMessage || error.message
+            return res.status(500).json({
+                success: false,
+                message: error.message
             });
-
-        } finally {
-            if (connection) connection.release();
         }
     }
 );
 
 // =====================================================
-// GET VARIANT IMAGES
+// LEGACY IMAGE GET
 // GET /api/product-variant/images/get
-// PUBLIC API
 // =====================================================
 
-router.get("/images/get", async (req, res) => {
+router.get("/images/get", authenticateToken, async (req, res) => {
     try {
+        const {
+            SELLER_ID
+        } = getTokenDetails(req);
+
         const {
             PRODUCT_ID,
             VARIANT_ID
         } = req.query;
 
-        if (
-            !PRODUCT_ID ||
-            !VARIANT_ID ||
-            !Number.isInteger(Number(PRODUCT_ID)) ||
-            !Number.isInteger(Number(VARIANT_ID)) ||
-            Number(PRODUCT_ID) <= 0 ||
-            Number(VARIANT_ID) <= 0
-        ) {
-            return res.status(400).json({
-                status: "FAILURE",
-                message: "Valid PRODUCT_ID and VARIANT_ID are required"
-            });
+        let sql = `
+            SELECT
+                I.VARIANT_IMAGE_ID,
+                I.VARIANT_ID,
+                I.IMAGE_PATH,
+                I.CREATED_AT
+            FROM o_product_variant_image I
+            INNER JOIN o_product_variant V
+                ON V.VARIANT_ID = I.VARIANT_ID
+            WHERE V.SELLER_ID = ?
+        `;
+
+        const params = [SELLER_ID];
+
+        if (PRODUCT_ID) {
+            sql += " AND V.PRODUCT_ID = ?";
+            params.push(PRODUCT_ID);
         }
 
-        const productId = Number(PRODUCT_ID);
-        const variantId = Number(VARIANT_ID);
-
-        const variantExists = await checkVariant(
-            productId,
-            variantId
-        );
-
-        if (!variantExists) {
-            return res.status(404).json({
-                status: "FAILURE",
-                message: "Variant does not exist for this product"
-            });
+        if (VARIANT_ID) {
+            sql += " AND I.VARIANT_ID = ?";
+            params.push(VARIANT_ID);
         }
 
-        const [rows] = await db.query(
-            `SELECT
-                VARIANT_IMAGE_ID,
-                VARIANT_ID,
-                IMAGE_PATH,
-                CREATED_AT
-             FROM o_product_variant_image
-             WHERE VARIANT_ID = ?
-             ORDER BY VARIANT_IMAGE_ID DESC`,
-            [variantId]
-        );
+        sql += " ORDER BY I.VARIANT_IMAGE_ID DESC";
+
+        const [rows] = await db.query(sql, params);
 
         return res.status(200).json({
-            status: "SUCCESS",
-            message: "Variant images fetched successfully",
-            PRODUCT_ID: productId,
-            VARIANT_ID: variantId,
-            total_images: rows.length,
-            data: rows.map(image => ({
-                ...image,
-                IMAGE_URL: image.IMAGE_PATH
-            }))
+            success: true,
+            data: rows
         });
 
     } catch (error) {
-        console.error("VARIANT IMAGE GET ERROR:", error);
-
-        return res.status(400).json({
-            status: "FAILURE",
-            message: error.sqlMessage || error.message
+        return res.status(500).json({
+            success: false,
+            message: error.message
         });
     }
 });
 
 // =====================================================
-// UPDATE VARIANT IMAGE
+// LEGACY IMAGE UPDATE
 // PUT /api/product-variant/images/update
-// PROTECTED API
 // =====================================================
 
 router.put(
     "/images/update",
     authenticateToken,
-    handleSingleImage,
+    imageUpload.single("images"),
     async (req, res) => {
-        let newImage = null;
+        let uploadedUrl = null;
 
         try {
+            const {
+                SELLER_ID
+            } = getTokenDetails(req);
+
             const {
                 PRODUCT_ID,
                 VARIANT_ID,
                 VARIANT_IMAGE_ID
-            } = req.body || {};
+            } = req.body;
 
             if (
                 !PRODUCT_ID ||
                 !VARIANT_ID ||
                 !VARIANT_IMAGE_ID ||
-                !Number.isInteger(Number(PRODUCT_ID)) ||
-                !Number.isInteger(Number(VARIANT_ID)) ||
-                !Number.isInteger(Number(VARIANT_IMAGE_ID)) ||
-                Number(PRODUCT_ID) <= 0 ||
-                Number(VARIANT_ID) <= 0 ||
-                Number(VARIANT_IMAGE_ID) <= 0
+                !req.file
             ) {
                 return res.status(400).json({
-                    status: "FAILURE",
-                    message:
-                        "Valid PRODUCT_ID, VARIANT_ID and VARIANT_IMAGE_ID are required"
+                    success: false,
+                    message: "PRODUCT_ID, VARIANT_ID, VARIANT_IMAGE_ID and images file are required"
                 });
             }
 
-            if (!req.file) {
-                return res.status(400).json({
-                    status: "FAILURE",
-                    message:
-                        "Please upload a replacement image using field name images"
+            const exists = await checkVariant(
+                Number(PRODUCT_ID),
+                Number(VARIANT_ID),
+                SELLER_ID
+            );
+
+            if (!exists) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Variant not found"
                 });
             }
-
-            const productId = Number(PRODUCT_ID);
-            const variantId = Number(VARIANT_ID);
-            const imageId = Number(VARIANT_IMAGE_ID);
 
             const [rows] = await db.query(
-                `SELECT
-                    vi.VARIANT_IMAGE_ID,
-                    vi.VARIANT_ID,
-                    vi.IMAGE_PATH
-                 FROM o_product_variant_image vi
-                 INNER JOIN o_product_variant v
-                    ON v.VARIANT_ID = vi.VARIANT_ID
-                 WHERE vi.VARIANT_IMAGE_ID = ?
-                 AND vi.VARIANT_ID = ?
-                 AND v.PRODUCT_ID = ?`,
-                [imageId, variantId, productId]
+                `SELECT IMAGE_PATH
+                 FROM o_product_variant_image
+                 WHERE VARIANT_IMAGE_ID = ?
+                   AND VARIANT_ID = ?`,
+                [VARIANT_IMAGE_ID, VARIANT_ID]
             );
 
             if (rows.length === 0) {
                 return res.status(404).json({
-                    status: "FAILURE",
-                    message: "Variant image not found for this product"
+                    success: false,
+                    message: "Variant image not found"
                 });
             }
 
-            const oldImageUrl = rows[0].IMAGE_PATH;
-
-            newImage = await uploadImageToS3(
+            uploadedUrl = await uploadToS3(
                 req.file,
-                productId,
-                variantId
+                Number(PRODUCT_ID),
+                Number(VARIANT_ID),
+                "images"
             );
 
-            const [result] = await db.query(
+            await db.query(
                 `UPDATE o_product_variant_image
                  SET IMAGE_PATH = ?
                  WHERE VARIANT_IMAGE_ID = ?
-                 AND VARIANT_ID = ?`,
-                [newImage.url, imageId, variantId]
+                   AND VARIANT_ID = ?`,
+                [
+                    uploadedUrl,
+                    VARIANT_IMAGE_ID,
+                    VARIANT_ID
+                ]
             );
 
-            if (result.affectedRows === 0) {
-                await deleteUploadedS3Images([newImage]);
-
-                return res.status(404).json({
-                    status: "FAILURE",
-                    message: "Variant image could not be updated"
-                });
-            }
-
-            let oldS3FileDeleted = false;
-
             try {
-                oldS3FileDeleted = await deleteS3Image(oldImageUrl);
+                await deleteS3File(rows[0].IMAGE_PATH);
             } catch (error) {
-                console.error(
-                    "OLD IMAGE S3 DELETE ERROR:",
-                    error.message
-                );
+                console.error("Old image deletion failed:", error.message);
             }
 
             return res.status(200).json({
-                status: "SUCCESS",
+                success: true,
                 message: "Variant image updated successfully",
                 data: {
-                    VARIANT_IMAGE_ID: imageId,
-                    VARIANT_ID: variantId,
-                    IMAGE_PATH: newImage.url
-                },
-                old_s3_file_deleted: oldS3FileDeleted
+                    VARIANT_IMAGE_ID,
+                    IMAGE_PATH: uploadedUrl
+                }
             });
 
         } catch (error) {
-            if (newImage) {
-                await deleteUploadedS3Images([newImage]);
+            if (uploadedUrl) {
+                await cleanupUploadedFiles([uploadedUrl]);
             }
 
-            console.error("VARIANT IMAGE UPDATE ERROR:", error);
-
-            return res.status(400).json({
-                status: "FAILURE",
-                message: error.sqlMessage || error.message
+            return res.status(500).json({
+                success: false,
+                message: error.message
             });
         }
     }
 );
 
 // =====================================================
-// DELETE VARIANT IMAGE
+// LEGACY IMAGE DELETE
 // DELETE /api/product-variant/images/delete
-// PROTECTED API
 // =====================================================
 
 router.delete(
@@ -1609,165 +1343,133 @@ router.delete(
     async (req, res) => {
         try {
             const {
+                SELLER_ID
+            } = getTokenDetails(req);
+
+            const {
                 PRODUCT_ID,
                 VARIANT_ID,
                 VARIANT_IMAGE_ID
-            } = req.body || {};
+            } = req.body;
 
-            if (
-                !PRODUCT_ID ||
-                !VARIANT_ID ||
-                !VARIANT_IMAGE_ID ||
-                !Number.isInteger(Number(PRODUCT_ID)) ||
-                !Number.isInteger(Number(VARIANT_ID)) ||
-                !Number.isInteger(Number(VARIANT_IMAGE_ID)) ||
-                Number(PRODUCT_ID) <= 0 ||
-                Number(VARIANT_ID) <= 0 ||
-                Number(VARIANT_IMAGE_ID) <= 0
-            ) {
+            if (!PRODUCT_ID || !VARIANT_ID || !VARIANT_IMAGE_ID) {
                 return res.status(400).json({
-                    status: "FAILURE",
-                    message:
-                        "Valid PRODUCT_ID, VARIANT_ID and VARIANT_IMAGE_ID are required"
+                    success: false,
+                    message: "PRODUCT_ID, VARIANT_ID and VARIANT_IMAGE_ID are required"
                 });
             }
 
-            const productId = Number(PRODUCT_ID);
-            const variantId = Number(VARIANT_ID);
-            const imageId = Number(VARIANT_IMAGE_ID);
+            const exists = await checkVariant(
+                Number(PRODUCT_ID),
+                Number(VARIANT_ID),
+                SELLER_ID
+            );
+
+            if (!exists) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Variant not found"
+                });
+            }
 
             const [rows] = await db.query(
-                `SELECT
-                    vi.VARIANT_IMAGE_ID,
-                    vi.IMAGE_PATH
-                 FROM o_product_variant_image vi
-                 INNER JOIN o_product_variant v
-                    ON v.VARIANT_ID = vi.VARIANT_ID
-                 WHERE vi.VARIANT_IMAGE_ID = ?
-                 AND vi.VARIANT_ID = ?
-                 AND v.PRODUCT_ID = ?`,
-                [imageId, variantId, productId]
+                `SELECT IMAGE_PATH
+                 FROM o_product_variant_image
+                 WHERE VARIANT_IMAGE_ID = ?
+                   AND VARIANT_ID = ?`,
+                [VARIANT_IMAGE_ID, VARIANT_ID]
             );
 
             if (rows.length === 0) {
                 return res.status(404).json({
-                    status: "FAILURE",
-                    message: "Variant image not found for this product"
+                    success: false,
+                    message: "Image not found"
                 });
             }
-
-            const imageUrl = rows[0].IMAGE_PATH;
 
             await db.query(
                 `DELETE FROM o_product_variant_image
                  WHERE VARIANT_IMAGE_ID = ?
-                 AND VARIANT_ID = ?`,
-                [imageId, variantId]
+                   AND VARIANT_ID = ?`,
+                [VARIANT_IMAGE_ID, VARIANT_ID]
             );
 
-            let s3FileDeleted = false;
-
             try {
-                s3FileDeleted = await deleteS3Image(imageUrl);
+                await deleteS3File(rows[0].IMAGE_PATH);
             } catch (error) {
-                console.error("S3 IMAGE DELETE ERROR:", error.message);
+                console.error("Image S3 deletion failed:", error.message);
             }
 
             return res.status(200).json({
-                status: "SUCCESS",
-                message: "Variant image deleted successfully",
-                VARIANT_IMAGE_ID: imageId,
-                VARIANT_ID: variantId,
-                s3_file_deleted: s3FileDeleted
+                success: true,
+                message: "Variant image deleted successfully"
             });
 
         } catch (error) {
-            console.error("VARIANT IMAGE DELETE ERROR:", error);
-
-            return res.status(400).json({
-                status: "FAILURE",
-                message: error.sqlMessage || error.message
+            return res.status(500).json({
+                success: false,
+                message: error.message
             });
         }
     }
 );
 
 // =====================================================
-// GET VARIANT VIDEOS
+// LEGACY VIDEO GET
 // GET /api/product-variant/videos/get
-// PUBLIC API
 // =====================================================
 
-router.get("/videos/get", async (req, res) => {
+router.get("/videos/get", authenticateToken, async (req, res) => {
     try {
+        const {
+            SELLER_ID
+        } = getTokenDetails(req);
+
         const {
             PRODUCT_ID,
             VARIANT_ID
         } = req.query;
 
-        if (
-            !PRODUCT_ID ||
-            !VARIANT_ID ||
-            !Number.isInteger(Number(PRODUCT_ID)) ||
-            !Number.isInteger(Number(VARIANT_ID)) ||
-            Number(PRODUCT_ID) <= 0 ||
-            Number(VARIANT_ID) <= 0
-        ) {
-            return res.status(400).json({
-                status: "FAILURE",
-                message: "Valid PRODUCT_ID and VARIANT_ID are required"
-            });
+        let sql = `
+            SELECT
+                V.VARIANT_VIDEO_ID,
+                V.VARIANT_ID,
+                V.VIDEO_PATH,
+                V.CREATED_AT,
+                V.UPDATED_AT
+            FROM o_product_variant_video V
+            INNER JOIN o_product_variant P
+                ON P.VARIANT_ID = V.VARIANT_ID
+            WHERE P.SELLER_ID = ?
+        `;
+
+        const params = [SELLER_ID];
+
+        if (PRODUCT_ID) {
+            sql += " AND P.PRODUCT_ID = ?";
+            params.push(PRODUCT_ID);
         }
 
-        const productId = Number(PRODUCT_ID);
-        const variantId = Number(VARIANT_ID);
-
-        const variantExists = await checkVariant(
-            productId,
-            variantId
-        );
-
-        if (!variantExists) {
-            return res.status(404).json({
-                status: "FAILURE",
-                message: "Variant does not exist for this product"
-            });
+        if (VARIANT_ID) {
+            sql += " AND V.VARIANT_ID = ?";
+            params.push(VARIANT_ID);
         }
 
-        const [rows] = await db.query(
-            `SELECT
-                VARIANT_VIDEO_ID,
-                VARIANT_ID,
-                VIDEO_PATH,
-                CREATED_AT,
-                UPDATED_AT
-             FROM o_product_variant_video
-             WHERE VARIANT_ID = ?
-             ORDER BY VARIANT_VIDEO_ID DESC`,
-            [variantId]
-        );
+        sql += " ORDER BY V.VARIANT_VIDEO_ID DESC";
+
+        const [rows] = await db.query(sql, params);
 
         return res.status(200).json({
-            status: "SUCCESS",
-            message: "Variant videos fetched successfully",
-            PRODUCT_ID: productId,
-            VARIANT_ID: variantId,
-            total_videos: rows.length,
+            success: true,
             data: rows
         });
 
     } catch (error) {
-        console.error("VARIANT VIDEO GET ERROR:", error);
-
-        return res.status(400).json({
-            status: "FAILURE",
-            message: error.sqlMessage || error.message
+        return res.status(500).json({
+            success: false,
+            message: error.message
         });
     }
 });
-
-// ==========================================
-// EXPORT ROUTER
-// ==========================================
 
 module.exports = router;
