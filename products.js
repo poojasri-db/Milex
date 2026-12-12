@@ -277,6 +277,7 @@ function validateFileSizes(images = []) {
 // SELLER_ID TAKEN FROM TOKEN
 // ==========================================
 
+
 router.post(
     "/insert",
     authenticateToken,
@@ -292,7 +293,15 @@ router.post(
 
         try {
 
+            // ==========================================
+            // VALIDATE FILES
+            // ==========================================
+
             validateFileSizes(images);
+
+            // ==========================================
+            // REQUEST BODY
+            // ==========================================
 
             const {
                 PRODUCT_NAME,
@@ -311,68 +320,122 @@ router.post(
                 WEIGHT,
                 LENGTH,
                 WIDTH,
-                HEIGHT
+                HEIGHT,
+                SELLER_ID: REQUEST_SELLER_ID
             } = req.body;
 
-            // Get SELLER_ID and CREATED_BY from token
+            // ==========================================
+            // AUTHENTICATED USER DETAILS
+            // ==========================================
+
             const user = req.user;
 
-            const SELLER_ID = Number(
-                user.SELLER_ID ??
-                user.seller_id ??
-                user.SELLERID ??
-                user.sellerId
-            );
+            let FINAL_SELLER_ID;
+
+            if (user.USER_TYPE === "SELLER") {
+
+                // SELLER ID FROM JWT
+                FINAL_SELLER_ID = Number(user.SELLER_ID);
+
+            } else if (user.USER_TYPE === "ADMIN") {
+
+                // SELLER ID FROM REQUEST BODY
+                FINAL_SELLER_ID = Number(REQUEST_SELLER_ID);
+
+            } else {
+
+                return res.status(403).json({
+                    status: false,
+                    message: "Only SELLER and ADMIN can insert products"
+                });
+            }
+
+            // ==========================================
+            // VALIDATE SELLER ID
+            // ==========================================
+
+            if (
+                !Number.isSafeInteger(FINAL_SELLER_ID) ||
+                FINAL_SELLER_ID <= 0
+            ) {
+                return res.status(400).json({
+                    status: false,
+                    message: "Valid SELLER_ID is required"
+                });
+            }
 
             const CREATED_BY = user.USER_ID;
 
-            if (!Number.isSafeInteger(SELLER_ID) || SELLER_ID <= 0) {
-                return res.status(401).json({
-                    status: false,
-                    message: "Seller ID not found in authentication token"
-                });
-            }
+            // ==========================================
+            // DATABASE CONNECTION
+            // ==========================================
 
             connection = await db.getConnection();
 
             await connection.beginTransaction();
 
-            
-const [result] = await connection.query(
-    "CALL sp_m_products_insert(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-    [
-        PRODUCT_NAME,
-        CATEGORY_ID,
-        SUB_CATEGORY_ID,
-        BRAND_ID,
-        null,
-        null,
-        PRODUCT_DESCRIPTION,
-        HSN_CODE,
-        TAX_RATE,
-        SELLING_PRICE,
-        PRICE,
-        DISCOUNT,
-        STOCK_QUANTITY,
-        MINIMUM_ORDER_QUANTITY,
-        MAXIMUM_ORDER_QUANTITY,
-        WEIGHT,
-        LENGTH,
-        WIDTH,
-        HEIGHT,
-        SELLER_ID,
-        CREATED_BY
-    ]
-);
+            // ==========================================
+            // VERIFY SELLER EXISTS
+            // ==========================================
 
+            const [sellerRows] = await connection.query(
+                `SELECT SELLER_ID
+                 FROM m_seller_onboarding
+                 WHERE SELLER_ID = ?
+                 LIMIT 1`,
+                [FINAL_SELLER_ID]
+            );
+
+            if (sellerRows.length === 0) {
+
+                throw new Error("Seller does not exist");
+            }
+
+            // ==========================================
+            // INSERT PRODUCT
+            // ==========================================
+
+            const [result] = await connection.query(
+                "CALL sp_m_products_insert(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                [
+                    PRODUCT_NAME,
+                    CATEGORY_ID,
+                    SUB_CATEGORY_ID,
+                    BRAND_ID,
+                    null,
+                    null,
+                    PRODUCT_DESCRIPTION,
+                    HSN_CODE,
+                    TAX_RATE,
+                    SELLING_PRICE,
+                    PRICE,
+                    DISCOUNT,
+                    STOCK_QUANTITY,
+                    MINIMUM_ORDER_QUANTITY,
+                    MAXIMUM_ORDER_QUANTITY,
+                    WEIGHT,
+                    LENGTH,
+                    WIDTH,
+                    HEIGHT,
+                    FINAL_SELLER_ID,
+                    CREATED_BY
+                ]
+            );
 
             const product = extractProduct(result);
 
             if (!product || !product.PRODUCT_ID) {
-                throw new Error("Product ID not returned by stored procedure");
+
+                throw new Error(
+                    "Product ID not returned by stored procedure"
+                );
             }
 
             const PRODUCT_ID = product.PRODUCT_ID;
+
+            // ==========================================
+            // UPLOAD PRODUCT IMAGES TO S3
+            // ==========================================
 
             const uploadedImages = [];
 
@@ -385,8 +448,13 @@ const [result] = await connection.query(
                 );
 
                 uploadedKeys.push(uploaded.key);
+
                 uploadedImages.push(uploaded);
             }
+
+            // ==========================================
+            // UPLOAD PRODUCT VIDEOS TO S3
+            // ==========================================
 
             const uploadedVideos = [];
 
@@ -399,8 +467,13 @@ const [result] = await connection.query(
                 );
 
                 uploadedKeys.push(uploaded.key);
+
                 uploadedVideos.push(uploaded);
             }
+
+            // ==========================================
+            // UPDATE MAIN PRODUCT IMAGE AND VIDEO
+            // ==========================================
 
             const firstImage = uploadedImages.length
                 ? uploadedImages[0].key
@@ -415,8 +488,16 @@ const [result] = await connection.query(
                  SET PRODUCT_IMAGE = ?,
                      PRODUCT_VIDEO = ?
                  WHERE PRODUCT_ID = ?`,
-                [firstImage, firstVideo, PRODUCT_ID]
+                [
+                    firstImage,
+                    firstVideo,
+                    PRODUCT_ID
+                ]
             );
+
+            // ==========================================
+            // INSERT MULTIPLE PRODUCT IMAGES
+            // ==========================================
 
             if (uploadedImages.length > 0) {
 
@@ -433,6 +514,10 @@ const [result] = await connection.query(
                 );
             }
 
+            // ==========================================
+            // INSERT MULTIPLE PRODUCT VIDEOS
+            // ==========================================
+
             if (uploadedVideos.length > 0) {
 
                 const videoValues = uploadedVideos.map(video => [
@@ -448,15 +533,27 @@ const [result] = await connection.query(
                 );
             }
 
+            // ==========================================
+            // COMMIT TRANSACTION
+            // ==========================================
+
             await connection.commit();
 
             return res.status(201).json({
+
                 status: true,
+
                 message: "Product inserted successfully",
 
                 data: {
+
                     PRODUCT_ID,
+
                     PRODUCT_CODE_SKU: product.PRODUCT_CODE_SKU,
+
+                    SELLER_ID: FINAL_SELLER_ID,
+
+                    CREATED_BY,
 
                     images: uploadedImages.map(image => ({
                         IMAGE_PATH: image.key,
@@ -475,23 +572,39 @@ const [result] = await connection.query(
             console.error("Product Insert Error:", error);
 
             if (connection) {
+
                 try {
                     await connection.rollback();
                 } catch (rollbackError) {
-                    console.error("Rollback Error:", rollbackError.message);
+
+                    console.error(
+                        "Rollback Error:",
+                        rollbackError.message
+                    );
                 }
             }
+
+            // ==========================================
+            // DELETE UPLOADED S3 FILES ON FAILURE
+            // ==========================================
 
             await deleteS3Objects(uploadedKeys);
 
             return res.status(error.statusCode || 500).json({
+
                 status: false,
-                message: error.sqlMessage || error.message || "Failed to insert product"
+
+                message:
+                    error.sqlMessage ||
+                    error.message ||
+                    "Failed to insert product"
             });
 
         } finally {
 
-            if (connection) connection.release();
+            if (connection) {
+                connection.release();
+            }
 
             cleanupTempFiles([...images, ...videos]);
         }
