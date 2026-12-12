@@ -294,7 +294,7 @@ router.post(
         try {
 
             // ==========================================
-            // VALIDATE FILES
+            // VALIDATE FILE SIZES
             // ==========================================
 
             validateFileSizes(images);
@@ -325,46 +325,85 @@ router.post(
             } = req.body;
 
             // ==========================================
-            // AUTHENTICATED USER DETAILS
+            // AUTHENTICATED USER
             // ==========================================
 
             const user = req.user;
 
-            let FINAL_SELLER_ID;
+            const USER_TYPE = String(user.USER_TYPE || "")
+                .trim()
+                .toUpperCase();
 
-            if (user.USER_TYPE === "SELLER") {
+            let FINAL_SELLER_ID = null;
 
-                // SELLER ID FROM JWT
+            const CREATED_BY = user.USER_ID;
+
+            // ==========================================
+            // SELLER LOGIN
+            // ==========================================
+
+            if (USER_TYPE === "SELLER") {
+
                 FINAL_SELLER_ID = Number(user.SELLER_ID);
 
-            } else if (user.USER_TYPE === "ADMIN") {
+                if (
+                    !Number.isSafeInteger(FINAL_SELLER_ID) ||
+                    FINAL_SELLER_ID <= 0
+                ) {
+                    return res.status(403).json({
+                        status: false,
+                        message: "Seller ID not found in authentication token"
+                    });
+                }
 
-                // SELLER ID FROM REQUEST BODY
-                FINAL_SELLER_ID = Number(REQUEST_SELLER_ID);
+            }
 
-            } else {
+            // ==========================================
+            // ADMIN LOGIN
+            // ==========================================
+
+            else if (USER_TYPE === "ADMIN") {
+
+                if (
+                    REQUEST_SELLER_ID !== undefined &&
+                    REQUEST_SELLER_ID !== null &&
+                    String(REQUEST_SELLER_ID).trim() !== "" &&
+                    String(REQUEST_SELLER_ID).trim().toLowerCase() !== "null"
+                ) {
+
+                    FINAL_SELLER_ID = Number(REQUEST_SELLER_ID);
+
+                    if (
+                        !Number.isSafeInteger(FINAL_SELLER_ID) ||
+                        FINAL_SELLER_ID <= 0
+                    ) {
+                        return res.status(400).json({
+                            status: false,
+                            message: "Invalid SELLER_ID"
+                        });
+                    }
+                }
+
+                // If SELLER_ID is not provided,
+                // product belongs to the platform.
+                else {
+
+                    FINAL_SELLER_ID = null;
+                }
+
+            }
+
+            // ==========================================
+            // INVALID USER TYPE
+            // ==========================================
+
+            else {
 
                 return res.status(403).json({
                     status: false,
                     message: "Only SELLER and ADMIN can insert products"
                 });
             }
-
-            // ==========================================
-            // VALIDATE SELLER ID
-            // ==========================================
-
-            if (
-                !Number.isSafeInteger(FINAL_SELLER_ID) ||
-                FINAL_SELLER_ID <= 0
-            ) {
-                return res.status(400).json({
-                    status: false,
-                    message: "Valid SELLER_ID is required"
-                });
-            }
-
-            const CREATED_BY = user.USER_ID;
 
             // ==========================================
             // DATABASE CONNECTION
@@ -375,20 +414,25 @@ router.post(
             await connection.beginTransaction();
 
             // ==========================================
-            // VERIFY SELLER EXISTS
+            // VERIFY SELLER IF SELLER_ID IS PROVIDED
             // ==========================================
 
-            const [sellerRows] = await connection.query(
-                `SELECT SELLER_ID
-                 FROM m_seller_onboarding
-                 WHERE SELLER_ID = ?
-                 LIMIT 1`,
-                [FINAL_SELLER_ID]
-            );
+            if (FINAL_SELLER_ID !== null) {
 
-            if (sellerRows.length === 0) {
+                const [sellerRows] = await connection.query(
+                    `SELECT SELLER_ID
+                     FROM m_seller_onboarding
+                     WHERE SELLER_ID = ?
+                     LIMIT 1`,
+                    [FINAL_SELLER_ID]
+                );
 
-                throw new Error("Seller does not exist");
+                if (sellerRows.length === 0) {
+
+                    const error = new Error("Seller does not exist");
+                    error.statusCode = 400;
+                    throw error;
+                }
             }
 
             // ==========================================
@@ -475,11 +519,11 @@ router.post(
             // UPDATE MAIN PRODUCT IMAGE AND VIDEO
             // ==========================================
 
-            const firstImage = uploadedImages.length
+            const firstImage = uploadedImages.length > 0
                 ? uploadedImages[0].key
                 : null;
 
-            const firstVideo = uploadedVideos.length
+            const firstVideo = uploadedVideos.length > 0
                 ? uploadedVideos[0].key
                 : null;
 
@@ -555,6 +599,10 @@ router.post(
 
                     CREATED_BY,
 
+                    PRODUCT_OWNER: FINAL_SELLER_ID === null
+                        ? "ADMIN"
+                        : "SELLER",
+
                     images: uploadedImages.map(image => ({
                         IMAGE_PATH: image.key,
                         IMAGE_URL: image.url
@@ -585,7 +633,7 @@ router.post(
             }
 
             // ==========================================
-            // DELETE UPLOADED S3 FILES ON FAILURE
+            // DELETE S3 OBJECTS ON FAILURE
             // ==========================================
 
             await deleteS3Objects(uploadedKeys);
