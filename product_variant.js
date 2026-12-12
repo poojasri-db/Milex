@@ -502,7 +502,7 @@ router.post(
             const product = productRows[0];
 
             if (
-                String(product.IS_ACTIVE || "").trim().toUpperCase() !== "YES"
+                String(product.IS_ACTIVE || "").trim().toUpperCase() !== "ACTIVE"
             ) {
                 const error = new Error("Product is inactive");
                 error.statusCode = 400;
