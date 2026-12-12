@@ -1,40 +1,32 @@
 
 const express = require("express");
 const router = express.Router();
+
 const db = require("./db");
 const bcrypt = require("bcrypt");
 const authenticateToken = require("./auth_middleware");
 
-// --------------------------------------------------
+// ==================================================
 // STAMPMITRA CONFIGURATION
-// --------------------------------------------------
+// ==================================================
 
 const STAMPMITRA_URL =
     "https://api-b2b.stampmitra.in/v1/verify/gstin";
 
 const INDIA_COUNTRY_ID = 1;
 
-// --------------------------------------------------
-// HELPER: CHECK ADMIN
-// --------------------------------------------------
+// ==================================================
+// HELPERS
+// ==================================================
 
-const isAdmin = (req) => {
-    return String(req.user?.USER_TYPE || "").toUpperCase() === "ADMIN";
-};
+const isAdmin = (req) =>
+    String(req.user?.USER_TYPE || "").toUpperCase() === "ADMIN";
 
-// --------------------------------------------------
-// HELPER: CHECK SELLER
-// --------------------------------------------------
-
-const isSeller = (req) => {
-    return String(req.user?.USER_TYPE || "").toUpperCase() === "SELLER";
-};
-
-// --------------------------------------------------
-// HELPER: GET SELLER ID USING LOGGED-IN USER ID
-// --------------------------------------------------
+const isSeller = (req) =>
+    String(req.user?.USER_TYPE || "").toUpperCase() === "SELLER";
 
 const getSellerIdByUserId = async (userId) => {
+
     const [rows] = await db.query(
         `SELECT SELLER_ID
          FROM m_seller_onboarding
@@ -46,12 +38,15 @@ const getSellerIdByUserId = async (userId) => {
     return rows.length ? rows[0].SELLER_ID : null;
 };
 
-// --------------------------------------------------
-// HELPER: VALIDATE GSTIN FORMAT
-// --------------------------------------------------
+// ==================================================
+// GSTIN FORMAT VALIDATION
+// ==================================================
 
 const validateGSTIN = (gstin) => {
-    const value = String(gstin || "").trim().toUpperCase();
+
+    const value = String(gstin || "")
+        .trim()
+        .toUpperCase();
 
     const pattern =
         /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
@@ -69,18 +64,24 @@ const validateGSTIN = (gstin) => {
     };
 };
 
-// --------------------------------------------------
-// HELPER: VALIDATE BUSINESS TYPE ID
-// --------------------------------------------------
+// ==================================================
+// GET BUSINESS TYPE ID
+// ==================================================
 
-const getBusinessTypeId = async (businessType) => {
-    const businessTypeId = Number(businessType);
+const getBusinessTypeId = async (value) => {
 
-    if (!Number.isInteger(businessTypeId) || businessTypeId <= 0) {
-        return {
-            success: false,
-            message: "Valid BUSINESS_TYPE ID is required"
-        };
+    if (
+        value === undefined ||
+        value === null ||
+        value === ""
+    ) {
+        return null;
+    }
+
+    const id = Number(value);
+
+    if (!Number.isSafeInteger(id) || id <= 0) {
+        throw new Error("Invalid BUSINESS_TYPE");
     }
 
     const [rows] = await db.query(
@@ -88,96 +89,90 @@ const getBusinessTypeId = async (businessType) => {
          FROM m_business_type
          WHERE BUSINESS_TYPE_ID = ?
          LIMIT 1`,
-        [businessTypeId]
+        [id]
     );
 
     if (!rows.length) {
-        return {
-            success: false,
-            message: "Invalid BUSINESS_TYPE ID"
-        };
+        throw new Error("Invalid BUSINESS_TYPE ID");
     }
 
-    return {
-        success: true,
-        BUSINESS_TYPE_ID: rows[0].BUSINESS_TYPE_ID
-    };
+    return id;
 };
 
-// --------------------------------------------------
-// HELPER: GET STATE ID USING GST PROVIDER STATE NAME
-// --------------------------------------------------
+// ==================================================
+// GET STATE ID
+// ==================================================
 
 const getStateId = async (stateName) => {
-    if (!stateName || !String(stateName).trim()) {
-        return {
-            success: false,
-            message: "State was not returned by GST verification provider"
-        };
+
+    if (!stateName) {
+        throw new Error(
+            "State was not returned by GST verification provider"
+        );
     }
 
     const [rows] = await db.query(
         `SELECT STATE_ID
          FROM m_state
-         WHERE LOWER(TRIM(STATE_NAME)) = LOWER(TRIM(?))
-         AND COUNTRY_ID = ?
+         WHERE LOWER(TRIM(STATE_NAME)) =
+               LOWER(TRIM(?))
+           AND COUNTRY_ID = ?
          LIMIT 1`,
-        [
-            String(stateName).trim(),
-            INDIA_COUNTRY_ID
-        ]
+        [stateName, INDIA_COUNTRY_ID]
     );
 
     if (!rows.length) {
-        return {
-            success: false,
-            message: `State '${stateName}' was not found in m_state`
-        };
+        throw new Error(
+            `State '${stateName}' was not found in m_state`
+        );
     }
 
-    return {
-        success: true,
-        STATE_ID: rows[0].STATE_ID
-    };
+    return rows[0].STATE_ID;
 };
 
-// --------------------------------------------------
-// HELPER: VERIFY GSTIN USING STAMPMITRA
-// --------------------------------------------------
+// ==================================================
+// VERIFY GSTIN THROUGH STAMPMITRA
+// ==================================================
 
 const verifyGSTIN = async (GSTIN) => {
+
     const apiKey = process.env.STAMPMITRA_API_KEY;
 
     if (!apiKey) {
-        throw new Error("StampMitra API key is not configured");
+        throw new Error(
+            "StampMitra API key is not configured"
+        );
     }
 
     const response = await fetch(STAMPMITRA_URL, {
         method: "POST",
+
         headers: {
-            "Authorization": `Bearer ${apiKey}`,
+            Authorization: `Bearer ${apiKey}`,
             "Content-Type": "application/json"
         },
+
         body: JSON.stringify({
             gstin: GSTIN
         }),
+
         signal: AbortSignal.timeout(20000)
     });
 
-    const responseData = await response.json().catch(() => ({}));
+    const responseData =
+        await response.json().catch(() => ({}));
 
     if (!response.ok) {
-        const providerMessage =
+
+        throw new Error(
             responseData?.error?.message ||
             responseData?.message ||
-            "GST verification provider request failed";
-
-        const error = new Error(providerMessage);
-        error.statusCode = response.status;
-        throw error;
+            "GST verification provider request failed"
+        );
     }
 
-    const gstData = responseData?.data || responseData;
+    const gstData =
+        responseData?.data || responseData;
 
     const registrationStatus =
         gstData.registrationStatus ||
@@ -189,7 +184,8 @@ const verifyGSTIN = async (GSTIN) => {
     const isActive =
         typeof gstData.isActive === "boolean"
             ? gstData.isActive
-            : String(registrationStatus || "").toLowerCase() === "active";
+            : String(registrationStatus || "")
+                .toLowerCase() === "active";
 
     if (!isValid) {
         return {
@@ -208,23 +204,28 @@ const verifyGSTIN = async (GSTIN) => {
     if (!gstData.legalName) {
         return {
             success: false,
-            message: "Verified legal business name was not returned by GST provider"
+            message: "Verified business name was not returned"
         };
     }
 
-    const address = gstData.principalPlaceSplitAddress || {};
+    const address =
+        gstData.principalPlaceSplitAddress || {};
 
     return {
         success: true,
+
         data: {
-            GST_NUMBER: gstData.gstin || gstData.GSTIN || GSTIN,
 
-            BUSINESS_NAME: gstData.legalName,
+            GST_NUMBER:
+                gstData.gstin ||
+                gstData.GSTIN ||
+                GSTIN,
 
-            TRADE_NAME: gstData.tradeName || null,
+            BUSINESS_NAME:
+                gstData.legalName,
 
-            CONSTITUTION_OF_BUSINESS:
-                gstData.constitutionOfBusiness || null,
+            TRADE_NAME:
+                gstData.tradeName || null,
 
             BUSINESS_ADDRESS:
                 gstData.principalPlaceAddress || null,
@@ -240,32 +241,37 @@ const verifyGSTIN = async (GSTIN) => {
             PINCODE:
                 address.pincode || null,
 
-            REGISTRATION_STATUS: registrationStatus,
+            REGISTRATION_STATUS:
+                registrationStatus,
 
-            TAXPAYER_TYPE: gstData.taxpayerType || null,
+            TAXPAYER_TYPE:
+                gstData.taxpayerType || null,
+
+            CONSTITUTION_OF_BUSINESS:
+                gstData.constitutionOfBusiness || null,
 
             DATE_OF_REGISTRATION:
                 gstData.dateOfRegistration || null,
 
-            ADDITIONAL_ADDRESSES:
-                gstData.additionalAddresses || [],
+            REFERENCE_ID:
+                gstData.referenceId || null,
 
-            REFERENCE_ID: gstData.referenceId || null,
-
-            VERIFICATION_ID: gstData.verificationId || null
+            VERIFICATION_ID:
+                gstData.verificationId || null
         }
     };
 };
 
 // ==================================================
-// 1. PUBLIC SELLER REGISTRATION - INSERT
-// POST /insert
-// GST VERIFICATION MANDATORY
+// 1. VERIFY GSTIN
+// POST /verify-gstin
+// PUBLIC API
 // ==================================================
 
-
 router.post("/verify-gstin", async (req, res) => {
+
     try {
+
         const { GST_NUMBER } = req.body;
 
         if (!GST_NUMBER) {
@@ -275,58 +281,37 @@ router.post("/verify-gstin", async (req, res) => {
             });
         }
 
-        // Validate GSTIN format
-        const gstValidation = validateGSTIN(GST_NUMBER);
+        const validation =
+            validateGSTIN(GST_NUMBER);
 
-        if (!gstValidation.valid) {
+        if (!validation.valid) {
             return res.status(400).json({
                 STATUS: "FAILED",
-                MESSAGE: gstValidation.message
+                MESSAGE: validation.message
             });
         }
 
-        const formattedGSTIN = gstValidation.GSTIN;
+        const verification =
+            await verifyGSTIN(validation.GSTIN);
 
-        // Verify GSTIN through StampMitra
-        let gstVerification;
-
-        try {
-            gstVerification = await verifyGSTIN(formattedGSTIN);
-        } catch (error) {
-            console.error("GST VERIFICATION ERROR:", error.message);
-
-            return res.status(502).json({
-                STATUS: "FAILED",
-                MESSAGE: "Unable to verify GST Number",
-                PROVIDER_MESSAGE: error.message
-            });
-        }
-
-        if (!gstVerification.success) {
+        if (!verification.success) {
             return res.status(400).json({
                 STATUS: "FAILED",
-                MESSAGE: gstVerification.message
+                MESSAGE: verification.message
             });
         }
 
-        const gst = gstVerification.data;
+        const gst = verification.data;
 
-        // Resolve state name to STATE_ID
-        const stateResult = await getStateId(gst.STATE_NAME);
+        const STATE_ID =
+            await getStateId(gst.STATE_NAME);
 
-        if (!stateResult.success) {
-            return res.status(400).json({
-                STATUS: "FAILED",
-                MESSAGE: stateResult.message
-            });
-        }
-
-        // Get India country ID
         const [countryRows] = await db.query(
             `SELECT COUNTRY_ID, COUNTRY_NAME
              FROM m_country
-             WHERE COUNTRY_ID = 1
-             LIMIT 1`
+             WHERE COUNTRY_ID = ?
+             LIMIT 1`,
+            [INDIA_COUNTRY_ID]
         );
 
         if (!countryRows.length) {
@@ -337,33 +322,41 @@ router.post("/verify-gstin", async (req, res) => {
         }
 
         return res.status(200).json({
+
             STATUS: "SUCCESS",
+
             MESSAGE: "GST Number verified successfully",
 
             DATA: {
+
                 GST_NUMBER: gst.GST_NUMBER,
 
                 BUSINESS_NAME: gst.BUSINESS_NAME,
 
                 TRADE_NAME: gst.TRADE_NAME,
 
-                BUSINESS_ADDRESS: gst.BUSINESS_ADDRESS,
+                BUSINESS_ADDRESS:
+                    gst.BUSINESS_ADDRESS,
 
                 CITY: gst.CITY,
 
-                STATE: stateResult.STATE_ID,
+                STATE: STATE_ID,
 
                 STATE_NAME: gst.STATE_NAME,
 
-                COUNTRY: countryRows[0].COUNTRY_ID,
+                COUNTRY:
+                    countryRows[0].COUNTRY_ID,
 
-                COUNTRY_NAME: countryRows[0].COUNTRY_NAME,
+                COUNTRY_NAME:
+                    countryRows[0].COUNTRY_NAME,
 
                 PINCODE: gst.PINCODE,
 
-                REGISTRATION_STATUS: gst.REGISTRATION_STATUS,
+                REGISTRATION_STATUS:
+                    gst.REGISTRATION_STATUS,
 
-                TAXPAYER_TYPE: gst.TAXPAYER_TYPE,
+                TAXPAYER_TYPE:
+                    gst.TAXPAYER_TYPE,
 
                 CONSTITUTION_OF_BUSINESS:
                     gst.CONSTITUTION_OF_BUSINESS,
@@ -371,18 +364,382 @@ router.post("/verify-gstin", async (req, res) => {
                 DATE_OF_REGISTRATION:
                     gst.DATE_OF_REGISTRATION,
 
-                REFERENCE_ID: gst.REFERENCE_ID,
+                REFERENCE_ID:
+                    gst.REFERENCE_ID,
 
-                VERIFICATION_ID: gst.VERIFICATION_ID
+                VERIFICATION_ID:
+                    gst.VERIFICATION_ID
             }
         });
 
     } catch (error) {
+
         console.error("VERIFY GSTIN ERROR:", error);
 
         return res.status(500).json({
             STATUS: "FAILED",
-            MESSAGE: error.sqlMessage || error.message
+            MESSAGE: error.message
+        });
+    }
+});
+
+// ==================================================
+// 2. INSERT SELLER ONBOARDING
+// POST /insert
+// PUBLIC API
+// GST VERIFICATION MANDATORY
+// ==================================================
+
+router.post("/insert", async (req, res) => {
+
+    try {
+
+        const {
+
+            SELLER_NAME,
+            BUSINESS_TYPE,
+            EMAIL,
+            MOBILE_NUMBER,
+
+            GST_NUMBER,
+            PAN_NUMBER,
+            BUSINESS_REGISTRATION_NUMBER,
+
+            CONTACT_PERSON_NAME,
+            CONTACT_PERSON_MOBILE,
+            CONTACT_PERSON_EMAIL,
+
+            USER_NAME,
+            USER_PASSWORD
+
+        } = req.body;
+
+        // ==========================================
+        // REQUIRED FIELD VALIDATION
+        // ==========================================
+
+        if (
+            !GST_NUMBER ||
+            !SELLER_NAME ||
+            !EMAIL ||
+            !MOBILE_NUMBER ||
+            !USER_NAME ||
+            !USER_PASSWORD
+        ) {
+
+            return res.status(400).json({
+
+                STATUS: "FAILED",
+
+                MESSAGE:
+                    "GST_NUMBER, SELLER_NAME, EMAIL, MOBILE_NUMBER, USER_NAME and USER_PASSWORD are required"
+            });
+        }
+
+        if (String(USER_PASSWORD).length < 8) {
+
+            return res.status(400).json({
+
+                STATUS: "FAILED",
+
+                MESSAGE:
+                    "Password must contain at least 8 characters"
+            });
+        }
+
+        // ==========================================
+        // VALIDATE GST NUMBER
+        // ==========================================
+
+        const validation =
+            validateGSTIN(GST_NUMBER);
+
+        if (!validation.valid) {
+
+            return res.status(400).json({
+                STATUS: "FAILED",
+                MESSAGE: validation.message
+            });
+        }
+
+        // ==========================================
+        // VERIFY GST AGAIN BEFORE INSERT
+        // ==========================================
+
+        const verification =
+            await verifyGSTIN(validation.GSTIN);
+
+        if (!verification.success) {
+
+            return res.status(400).json({
+                STATUS: "FAILED",
+                MESSAGE: verification.message
+            });
+        }
+
+        const gst = verification.data;
+
+        // ==========================================
+        // GET VERIFIED STATE AND COUNTRY
+        // ==========================================
+
+        const STATE =
+            await getStateId(gst.STATE_NAME);
+
+        const COUNTRY = INDIA_COUNTRY_ID;
+
+        // ==========================================
+        // BUSINESS TYPE VALIDATION
+        // ==========================================
+
+        const BUSINESS_TYPE_ID =
+            await getBusinessTypeId(BUSINESS_TYPE);
+
+        // ==========================================
+        // VALIDATE MOBILE NUMBER
+        // ==========================================
+
+        const mobile = String(MOBILE_NUMBER).trim();
+
+        if (!/^[0-9]{10,20}$/.test(mobile)) {
+            return res.status(400).json({
+                STATUS: "FAILED",
+                MESSAGE: "Invalid MOBILE_NUMBER"
+            });
+        }
+
+        // ==========================================
+        // VALIDATE CONTACT MOBILE
+        // ==========================================
+
+        let contactMobile = null;
+
+        if (
+            CONTACT_PERSON_MOBILE !== undefined &&
+            CONTACT_PERSON_MOBILE !== null &&
+            CONTACT_PERSON_MOBILE !== ""
+        ) {
+
+            contactMobile =
+                String(CONTACT_PERSON_MOBILE).trim();
+
+            if (!/^[0-9]{1,19}$/.test(contactMobile)) {
+                return res.status(400).json({
+                    STATUS: "FAILED",
+                    MESSAGE: "Invalid CONTACT_PERSON_MOBILE"
+                });
+            }
+        }
+
+        // ==========================================
+        // DUPLICATE USERNAME
+        // ==========================================
+
+        const [existingUser] = await db.query(
+            `SELECT USER_ID
+             FROM m_user
+             WHERE USER_NAME = ?
+             LIMIT 1`,
+            [String(USER_NAME).trim()]
+        );
+
+        if (existingUser.length) {
+            return res.status(409).json({
+                STATUS: "FAILED",
+                MESSAGE: "Username already exists"
+            });
+        }
+
+        // ==========================================
+        // DUPLICATE EMAIL
+        // ==========================================
+
+        const [existingEmail] = await db.query(
+            `SELECT SELLER_ID
+             FROM m_seller_onboarding
+             WHERE EMAIL = ?
+             LIMIT 1`,
+            [String(EMAIL).trim()]
+        );
+
+        if (existingEmail.length) {
+            return res.status(409).json({
+                STATUS: "FAILED",
+                MESSAGE: "Email already registered"
+            });
+        }
+
+        // ==========================================
+        // DUPLICATE GST
+        // ==========================================
+
+        const [existingGST] = await db.query(
+            `SELECT SELLER_ID
+             FROM m_seller_onboarding
+             WHERE GST_NUMBER = ?
+             LIMIT 1`,
+            [validation.GSTIN]
+        );
+
+        if (existingGST.length) {
+            return res.status(409).json({
+                STATUS: "FAILED",
+                MESSAGE: "GST Number already registered"
+            });
+        }
+
+        // ==========================================
+        // DUPLICATE MOBILE
+        // ==========================================
+
+        const [existingMobile] = await db.query(
+            `SELECT SELLER_ID
+             FROM m_seller_onboarding
+             WHERE MOBILE_NUMBER = ?
+             LIMIT 1`,
+            [mobile]
+        );
+
+        if (existingMobile.length) {
+            return res.status(409).json({
+                STATUS: "FAILED",
+                MESSAGE: "Mobile number already registered"
+            });
+        }
+
+        // ==========================================
+        // HASH PASSWORD
+        // ==========================================
+
+        const hashedPassword = await bcrypt.hash(
+            String(USER_PASSWORD),
+            12
+        );
+
+        // ==========================================
+        // INSERT SELLER USING STORED PROCEDURE
+        // ==========================================
+
+        const [result] = await db.query(
+
+            `CALL sp_m_seller_onboarding_insert(
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?, ?, ?, ?, ?
+            )`,
+
+            [
+
+                // Verified GST details
+                gst.BUSINESS_NAME,
+
+                SELLER_NAME,
+
+                BUSINESS_TYPE_ID,
+
+                String(EMAIL).trim(),
+
+                mobile,
+
+                gst.BUSINESS_ADDRESS,
+
+                gst.CITY,
+
+                STATE,
+
+                COUNTRY,
+
+                gst.PINCODE,
+
+                validation.GSTIN,
+
+                PAN_NUMBER
+                    ? String(PAN_NUMBER).trim().toUpperCase()
+                    : null,
+
+                BUSINESS_REGISTRATION_NUMBER || null,
+
+                CONTACT_PERSON_NAME || null,
+
+                contactMobile,
+
+                CONTACT_PERSON_EMAIL || null,
+
+                String(USER_NAME).trim(),
+
+                hashedPassword,
+
+                null
+            ]
+        );
+
+        // ==========================================
+        // GET INSERTED SELLER AND USER IDS
+        // ==========================================
+
+        const insertedData =
+            result?.[1]?.[0];
+
+        if (
+            !insertedData?.SELLER_ID ||
+            !insertedData?.USER_ID
+        ) {
+
+            throw new Error(
+                "Seller inserted but SELLER_ID or USER_ID was not returned by stored procedure"
+            );
+        }
+
+        // ==========================================
+        // RESPONSE
+        // ==========================================
+
+        return res.status(201).json({
+
+            STATUS: "SUCCESS",
+
+            MESSAGE:
+                "Seller registration submitted successfully. Your account is pending approval.",
+
+            DATA: {
+
+                SELLER_ID:
+                    insertedData.SELLER_ID,
+
+                USER_ID:
+                    insertedData.USER_ID,
+
+                BUSINESS_NAME:
+                    gst.BUSINESS_NAME,
+
+                GST_NUMBER:
+                    validation.GSTIN,
+
+                EMAIL:
+                    EMAIL,
+
+                USER_NAME:
+                    USER_NAME,
+
+                DOCUMENT_VERIFICATION_STATUS:
+                    "PENDING",
+
+                STATUS:
+                    "INACTIVE"
+            }
+        });
+
+    } catch (error) {
+
+        console.error("SELLER INSERT ERROR:", error);
+
+        return res.status(500).json({
+
+            STATUS: "FAILED",
+
+            MESSAGE:
+                error.sqlMessage ||
+                error.message ||
+                "Seller registration failed"
         });
     }
 });
