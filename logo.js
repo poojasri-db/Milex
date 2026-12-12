@@ -3,6 +3,7 @@ const express = require("express");
 const router = express.Router();
 
 const db = require("./db");
+const authenticateToken = require("./auth_middleware");
 
 const multer = require("multer");
 const path = require("path");
@@ -78,10 +79,10 @@ async function getProcedureRows(procedure, params = []) {
     return extractProcedureRows(result);
 }
 
-// Get USER_ID from request body
+// Get USER_ID from authenticated token
 
 function getUserId(req) {
-    return Number(req.body.USER_ID);
+    return Number(req.user?.USER_ID);
 }
 
 // Validate ID
@@ -155,10 +156,12 @@ async function deleteLogoFromS3(imageKey) {
 // ==========================================
 // 1. INSERT ORGANIZATION LOGO
 // POST /api/logo/insert
+// PROTECTED API
 // ==========================================
 
 router.post(
     "/insert",
+    authenticateToken,
     upload.single("logo"),
     async (req, res) => {
 
@@ -166,12 +169,14 @@ router.post(
 
         try {
 
+            // USER_ID FROM TOKEN
+
             const userId = getUserId(req);
 
             if (!Number.isInteger(userId) || userId <= 0) {
-                return res.status(400).json({
+                return res.status(401).json({
                     success: false,
-                    message: "Valid USER_ID is required"
+                    message: "Invalid authenticated user"
                 });
             }
 
@@ -182,11 +187,11 @@ router.post(
                 });
             }
 
-            // Upload to S3
+            // UPLOAD TO S3
 
             uploadedKey = await uploadLogoToS3(req.file);
 
-            // Insert into database
+            // INSERT INTO DATABASE
 
             const rows = await getProcedureRows(
                 "SP_ORGANIZATION_LOGO_INSERT",
@@ -204,13 +209,14 @@ router.post(
                 data: {
                     ORG_LOGO_ID: rows[0]?.ORG_LOGO_ID,
                     LOGO: uploadedKey,
-                    LOGO_URL: imageUrl
+                    LOGO_URL: imageUrl,
+                    CREATED_BY: userId
                 }
             });
 
         } catch (error) {
 
-            // Remove uploaded S3 file if database insertion fails
+            // REMOVE UPLOADED S3 FILE IF DATABASE INSERT FAILS
 
             if (uploadedKey) {
                 try {
@@ -236,6 +242,7 @@ router.post(
 // GET /api/logo/get?id=1
 // GET /api/logo/get?status=1
 // GET /api/logo/get?id=1&status=1
+// PUBLIC API - NO TOKEN
 // ==========================================
 
 router.get(
@@ -246,7 +253,7 @@ router.get(
 
             const { id, status } = req.query;
 
-            // Default -1 means ALL
+            // DEFAULT -1 MEANS ALL
 
             const logoId = id !== undefined && id !== ""
                 ? Number(id)
@@ -256,7 +263,7 @@ router.get(
                 ? Number(status)
                 : -1;
 
-            // Validate ID (-1 means ALL)
+            // VALIDATE ID (-1 MEANS ALL)
 
             if (
                 !Number.isInteger(logoId) ||
@@ -268,7 +275,7 @@ router.get(
                 });
             }
 
-            // Validate STATUS (-1 = ALL, 0 = INACTIVE, 1 = ACTIVE)
+            // VALIDATE STATUS (-1 = ALL, 0 = INACTIVE, 1 = ACTIVE)
 
             if (![-1, 0, 1].includes(logoStatus)) {
                 return res.status(400).json({
@@ -277,7 +284,7 @@ router.get(
                 });
             }
 
-            // Execute GET procedure
+            // EXECUTE GET PROCEDURE
 
             const rows = await getProcedureRows(
                 "SP_ORGANIZATION_LOGO_GET",
@@ -287,7 +294,7 @@ router.get(
                 ]
             );
 
-            // Generate signed S3 URLs
+            // GENERATE SIGNED S3 URLS
 
             const data = await Promise.all(
                 rows.map(async (item) => {
@@ -323,10 +330,12 @@ router.get(
 // ==========================================
 // 3. UPDATE ORGANIZATION LOGO
 // PUT /api/logo/update/:id
+// PROTECTED API
 // ==========================================
 
 router.put(
     "/update/:id",
+    authenticateToken,
     upload.single("logo"),
     async (req, res) => {
 
@@ -334,7 +343,10 @@ router.put(
 
         try {
 
+            // USER_ID FROM TOKEN
+
             const userId = getUserId(req);
+
             const logoId = Number(req.params.id);
 
             const status = req.body.status !== undefined
@@ -342,9 +354,9 @@ router.put(
                 : 1;
 
             if (!Number.isInteger(userId) || userId <= 0) {
-                return res.status(400).json({
+                return res.status(401).json({
                     success: false,
-                    message: "Valid USER_ID is required"
+                    message: "Invalid authenticated user"
                 });
             }
 
@@ -369,11 +381,14 @@ router.put(
                 });
             }
 
-            // Get existing logo
+            // GET EXISTING LOGO
 
             const existingRows = await getProcedureRows(
                 "SP_ORGANIZATION_LOGO_GET",
-                [logoId, -1]
+                [
+                    logoId,
+                    -1
+                ]
             );
 
             if (existingRows.length === 0) {
@@ -385,11 +400,11 @@ router.put(
 
             const oldLogoKey = existingRows[0].LOGO;
 
-            // Upload new logo to S3
+            // UPLOAD NEW LOGO TO S3
 
             uploadedKey = await uploadLogoToS3(req.file);
 
-            // Update database
+            // UPDATE DATABASE
 
             await getProcedureRows(
                 "SP_ORGANIZATION_LOGO_UPDATE",
@@ -401,7 +416,7 @@ router.put(
                 ]
             );
 
-            // Delete old image after successful database update
+            // DELETE OLD IMAGE AFTER SUCCESSFUL DATABASE UPDATE
 
             try {
                 await deleteLogoFromS3(oldLogoKey);
@@ -421,13 +436,14 @@ router.put(
                     ORG_LOGO_ID: logoId,
                     LOGO: uploadedKey,
                     LOGO_URL: imageUrl,
-                    STATUS: status
+                    STATUS: status,
+                    UPDATED_BY: userId
                 }
             });
 
         } catch (error) {
 
-            // Cleanup newly uploaded image if update fails
+            // CLEANUP NEWLY UPLOADED IMAGE IF UPDATE FAILS
 
             if (uploadedKey) {
                 try {
@@ -454,21 +470,26 @@ router.put(
 // 4. DELETE ORGANIZATION LOGO
 // DELETE /api/logo/delete/:id
 // SOFT DELETE
+// PROTECTED API
 // ==========================================
 
 router.delete(
     "/delete/:id",
+    authenticateToken,
     async (req, res) => {
 
         try {
 
+            // USER_ID FROM TOKEN
+
             const userId = getUserId(req);
+
             const logoId = Number(req.params.id);
 
             if (!Number.isInteger(userId) || userId <= 0) {
-                return res.status(400).json({
+                return res.status(401).json({
                     success: false,
-                    message: "Valid USER_ID is required"
+                    message: "Invalid authenticated user"
                 });
             }
 
@@ -479,7 +500,7 @@ router.delete(
                 });
             }
 
-            // Execute soft delete procedure
+            // EXECUTE SOFT DELETE PROCEDURE
 
             await getProcedureRows(
                 "SP_ORGANIZATION_LOGO_DELETE",
@@ -491,7 +512,11 @@ router.delete(
 
             return res.status(200).json({
                 success: true,
-                message: "Organization logo deleted successfully"
+                message: "Organization logo deleted successfully",
+                data: {
+                    ORG_LOGO_ID: logoId,
+                    UPDATED_BY: userId
+                }
             });
 
         } catch (error) {
@@ -519,5 +544,9 @@ router.use((error, req, res, next) => {
         message: error.message || "Invalid logo upload"
     });
 });
+
+// ==========================================
+// EXPORT ROUTER
+// ==========================================
 
 module.exports = router;
