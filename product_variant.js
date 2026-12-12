@@ -767,15 +767,54 @@ router.put(
     authenticateToken,
     handleVariantMedia,
     async (req, res) => {
+
         const uploadedFiles = [];
         let connection;
 
         try {
-            const {
-                SELLER_ID,
-                USER_ID,
-                SELLER_NAME
-            } = getTokenDetails(req);
+
+            // ==========================================
+            // AUTHENTICATED USER
+            // ==========================================
+
+            const user = req.user;
+
+            const USER_ID = user.USER_ID;
+
+            const USER_TYPE = String(
+                user.USER_TYPE ||
+                user.LOGIN_TYPE ||
+                user.ROLE ||
+                ""
+            ).trim().toUpperCase();
+
+            const TOKEN_SELLER_ID = user.SELLER_ID
+                ? Number(user.SELLER_ID)
+                : null;
+
+            if (!["ADMIN", "SELLER"].includes(USER_TYPE)) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Only ADMIN and SELLER can update variants"
+                });
+            }
+
+            if (
+                USER_TYPE === "SELLER" &&
+                (
+                    !TOKEN_SELLER_ID ||
+                    !Number.isInteger(TOKEN_SELLER_ID)
+                )
+            ) {
+                return res.status(401).json({
+                    success: false,
+                    message: "SELLER_ID is missing from authentication token"
+                });
+            }
+
+            // ==========================================
+            // REQUEST BODY
+            // ==========================================
 
             const {
                 VARIANT_ID,
@@ -797,17 +836,23 @@ router.put(
             if (
                 !VARIANT_ID ||
                 !PRODUCT_ID ||
+                !Number.isSafeInteger(Number(VARIANT_ID)) ||
+                !Number.isSafeInteger(Number(PRODUCT_ID)) ||
                 Number(VARIANT_ID) <= 0 ||
                 Number(PRODUCT_ID) <= 0
             ) {
                 return res.status(400).json({
                     success: false,
-                    message: "VARIANT_ID and PRODUCT_ID are required"
+                    message: "Valid VARIANT_ID and PRODUCT_ID are required"
                 });
             }
 
             const variantId = Number(VARIANT_ID);
             const productId = Number(PRODUCT_ID);
+
+            // ==========================================
+            // VALIDATE IMAGE AND VIDEO IDS
+            // ==========================================
 
             const imageIds = validateIds(
                 parseJsonArray(IMAGE_IDS, "IMAGE_IDS"),
@@ -819,13 +864,35 @@ router.put(
                 "VIDEO_IDS"
             );
 
+            // ==========================================
+            // REQUEST FILES
+            // ==========================================
+
             const files = req.files || [];
 
-            const replacementImages = getFilesByField(files, "images");
-            const replacementVideos = getFilesByField(files, "videos");
+            const replacementImages = getFilesByField(
+                files,
+                "images"
+            );
 
-            const newImages = getFilesByField(files, "new_images");
-            const newVideos = getFilesByField(files, "new_videos");
+            const replacementVideos = getFilesByField(
+                files,
+                "videos"
+            );
+
+            const newImages = getFilesByField(
+                files,
+                "new_images"
+            );
+
+            const newVideos = getFilesByField(
+                files,
+                "new_videos"
+            );
+
+            // ==========================================
+            // VALIDATE REPLACEMENT COUNTS
+            // ==========================================
 
             if (replacementImages.length !== imageIds.length) {
                 throw new Error(
@@ -839,7 +906,10 @@ router.put(
                 );
             }
 
-            // Insert-style fields are not allowed during update.
+            // ==========================================
+            // VALIDATE MEDIA FIELD NAMES
+            // ==========================================
+
             if (files.some(file =>
                 /^images_(\d+|null)$/.test(file.fieldname) ||
                 /^videos_(\d+|null)$/.test(file.fieldname)
@@ -849,34 +919,138 @@ router.put(
                 );
             }
 
+            // ==========================================
+            // DATABASE CONNECTION
+            // ==========================================
+
             connection = await db.getConnection();
+
             await connection.beginTransaction();
 
-            const belongsToSeller = await checkVariant(
-                productId,
-                variantId,
-                SELLER_ID,
-                connection
+            // ==========================================
+            // VALIDATE PRODUCT AND VARIANT
+            // ==========================================
+
+            const [variantRows] = await connection.query(
+                `SELECT
+                    v.VARIANT_ID,
+                    v.PRODUCT_ID,
+                    v.SELLER_ID,
+                    p.SELLER_ID AS PRODUCT_SELLER_ID
+                 FROM o_product_variant v
+                 INNER JOIN m_products p
+                    ON p.PRODUCT_ID = v.PRODUCT_ID
+                 WHERE v.VARIANT_ID = ?
+                   AND v.PRODUCT_ID = ?
+                 LIMIT 1
+                 FOR UPDATE`,
+                [
+                    variantId,
+                    productId
+                ]
             );
 
-            if (!belongsToSeller) {
-                throw new Error(
-                    "Variant not found or does not belong to this seller"
+            if (variantRows.length === 0) {
+
+                const error = new Error(
+                    "Variant does not exist for this product"
                 );
+
+                error.statusCode = 404;
+
+                throw error;
             }
 
+            const variant = variantRows[0];
+
+            // ==========================================
+            // GET ACTUAL SELLER ID
+            // ==========================================
+
+            const FINAL_SELLER_ID = variant.SELLER_ID === null
+                ? null
+                : Number(variant.SELLER_ID);
+
+            // ==========================================
+            // SELLER OWNERSHIP VALIDATION
+            // ==========================================
+
+            if (USER_TYPE === "SELLER") {
+
+                if (
+                    FINAL_SELLER_ID === null ||
+                    FINAL_SELLER_ID !== TOKEN_SELLER_ID
+                ) {
+
+                    const error = new Error(
+                        "You are not authorized to update this variant"
+                    );
+
+                    error.statusCode = 403;
+
+                    throw error;
+                }
+            }
+
+            // ==========================================
+            // ADMIN CAN UPDATE ANY VARIANT
+            // SELLER CAN UPDATE OWN VARIANT ONLY
+            // ==========================================
+
+            // ==========================================
+            // GET SELLER NAME
+            // ==========================================
+
+            let SELLER_NAME = null;
+
+            if (FINAL_SELLER_ID !== null) {
+
+                const [sellerRows] = await connection.query(
+                    `SELECT SELLER_NAME
+                     FROM m_seller_onboarding
+                     WHERE SELLER_ID = ?
+                     LIMIT 1`,
+                    [FINAL_SELLER_ID]
+                );
+
+                if (sellerRows.length === 0) {
+
+                    const error = new Error(
+                        "Seller does not exist"
+                    );
+
+                    error.statusCode = 400;
+
+                    throw error;
+                }
+
+                SELLER_NAME = sellerRows[0].SELLER_NAME;
+            }
+
+            // ==========================================
+            // GET EXISTING IMAGES
+            // ==========================================
+
             let oldImages = [];
-            let oldVideos = [];
 
             if (imageIds.length > 0) {
-                const placeholders = imageIds.map(() => "?").join(",");
+
+                const placeholders = imageIds
+                    .map(() => "?")
+                    .join(",");
 
                 const [rows] = await connection.query(
-                    `SELECT VARIANT_IMAGE_ID, VARIANT_ID, IMAGE_PATH
+                    `SELECT
+                        VARIANT_IMAGE_ID,
+                        VARIANT_ID,
+                        IMAGE_PATH
                      FROM o_product_variant_image
                      WHERE VARIANT_ID = ?
                        AND VARIANT_IMAGE_ID IN (${placeholders})`,
-                    [variantId, ...imageIds]
+                    [
+                        variantId,
+                        ...imageIds
+                    ]
                 );
 
                 if (rows.length !== imageIds.length) {
@@ -888,15 +1062,30 @@ router.put(
                 oldImages = rows;
             }
 
+            // ==========================================
+            // GET EXISTING VIDEOS
+            // ==========================================
+
+            let oldVideos = [];
+
             if (videoIds.length > 0) {
-                const placeholders = videoIds.map(() => "?").join(",");
+
+                const placeholders = videoIds
+                    .map(() => "?")
+                    .join(",");
 
                 const [rows] = await connection.query(
-                    `SELECT VARIANT_VIDEO_ID, VARIANT_ID, VIDEO_PATH
+                    `SELECT
+                        VARIANT_VIDEO_ID,
+                        VARIANT_ID,
+                        VIDEO_PATH
                      FROM o_product_variant_video
                      WHERE VARIANT_ID = ?
                        AND VARIANT_VIDEO_ID IN (${placeholders})`,
-                    [variantId, ...videoIds]
+                    [
+                        variantId,
+                        ...videoIds
+                    ]
                 );
 
                 if (rows.length !== videoIds.length) {
@@ -908,7 +1097,10 @@ router.put(
                 oldVideos = rows;
             }
 
-            // Preserve the ID order supplied by the client.
+            // ==========================================
+            // PRESERVE OLD FILE ORDER
+            // ==========================================
+
             const orderedOldImages = imageIds.map(id =>
                 oldImages.find(row =>
                     Number(row.VARIANT_IMAGE_ID) === id
@@ -921,10 +1113,14 @@ router.put(
                 )
             );
 
-            // Upload replacement images.
+            // ==========================================
+            // UPLOAD REPLACEMENT IMAGES
+            // ==========================================
+
             const replacementImageUrls = [];
 
             for (const file of replacementImages) {
+
                 const url = await uploadToS3(
                     file,
                     productId,
@@ -933,13 +1129,18 @@ router.put(
                 );
 
                 uploadedFiles.push(url);
+
                 replacementImageUrls.push(url);
             }
 
-            // Upload replacement videos.
+            // ==========================================
+            // UPLOAD REPLACEMENT VIDEOS
+            // ==========================================
+
             const replacementVideoUrls = [];
 
             for (const file of replacementVideos) {
+
                 const url = await uploadToS3(
                     file,
                     productId,
@@ -948,13 +1149,18 @@ router.put(
                 );
 
                 uploadedFiles.push(url);
+
                 replacementVideoUrls.push(url);
             }
 
-            // Upload new images.
+            // ==========================================
+            // UPLOAD NEW IMAGES
+            // ==========================================
+
             const addedImageRows = [];
 
             for (const file of newImages) {
+
                 const url = await uploadToS3(
                     file,
                     productId,
@@ -966,9 +1172,15 @@ router.put(
 
                 const [result] = await connection.query(
                     `INSERT INTO o_product_variant_image
-                     (VARIANT_ID, IMAGE_PATH)
+                     (
+                        VARIANT_ID,
+                        IMAGE_PATH
+                     )
                      VALUES (?, ?)`,
-                    [variantId, url]
+                    [
+                        variantId,
+                        url
+                    ]
                 );
 
                 addedImageRows.push({
@@ -977,10 +1189,14 @@ router.put(
                 });
             }
 
-            // Upload new videos.
+            // ==========================================
+            // UPLOAD NEW VIDEOS
+            // ==========================================
+
             const addedVideoRows = [];
 
             for (const file of newVideos) {
+
                 const url = await uploadToS3(
                     file,
                     productId,
@@ -992,9 +1208,17 @@ router.put(
 
                 const [result] = await connection.query(
                     `INSERT INTO o_product_variant_video
-                     (VARIANT_ID, VIDEO_PATH, CREATED_BY)
+                     (
+                        VARIANT_ID,
+                        VIDEO_PATH,
+                        CREATED_BY
+                     )
                      VALUES (?, ?, ?)`,
-                    [variantId, url, USER_ID]
+                    [
+                        variantId,
+                        url,
+                        USER_ID
+                    ]
                 );
 
                 addedVideoRows.push({
@@ -1003,14 +1227,37 @@ router.put(
                 });
             }
 
-            // Update variant fields.
-            const sizeId =
-                SIZE === undefined || SIZE === "" || SIZE === "null"
-                    ? null
-                    : Number(SIZE);
+            // ==========================================
+            // VALIDATE SIZE
+            // ==========================================
 
-            const [updateResult] = await connection.query(
-                `CALL sp_o_product_variant_update(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            let sizeId = null;
+
+            if (
+                SIZE !== undefined &&
+                SIZE !== null &&
+                SIZE !== "" &&
+                SIZE !== "null"
+            ) {
+
+                sizeId = Number(SIZE);
+
+                if (
+                    !Number.isInteger(sizeId) ||
+                    sizeId <= 0
+                ) {
+                    throw new Error("Invalid SIZE value");
+                }
+            }
+
+            // ==========================================
+            // UPDATE VARIANT DETAILS
+            // ==========================================
+
+            await connection.query(
+                `CALL sp_o_product_variant_update(
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                )`,
                 [
                     variantId,
                     VARIANT_NAME || null,
@@ -1023,15 +1270,19 @@ router.put(
                     STOCK_QUANTITY || 0,
                     VARIANT_IMAGE || null,
                     productId,
-                    SELLER_ID,
+                    FINAL_SELLER_ID,
                     SELLER_NAME,
                     STATUS === undefined ? 1 : STATUS,
                     USER_ID
                 ]
             );
 
-            // Replace existing image paths.
+            // ==========================================
+            // REPLACE EXISTING IMAGE PATHS
+            // ==========================================
+
             for (let i = 0; i < imageIds.length; i++) {
+
                 await connection.query(
                     `UPDATE o_product_variant_image
                      SET IMAGE_PATH = ?
@@ -1045,11 +1296,16 @@ router.put(
                 );
             }
 
-            // Replace existing video paths.
+            // ==========================================
+            // REPLACE EXISTING VIDEO PATHS
+            // ==========================================
+
             for (let i = 0; i < videoIds.length; i++) {
+
                 await connection.query(
                     `UPDATE o_product_variant_video
-                     SET VIDEO_PATH = ?, UPDATED_BY = ?
+                     SET VIDEO_PATH = ?,
+                         UPDATED_BY = ?
                      WHERE VARIANT_VIDEO_ID = ?
                        AND VARIANT_ID = ?`,
                     [
@@ -1061,14 +1317,26 @@ router.put(
                 );
             }
 
+            // ==========================================
+            // COMMIT TRANSACTION
+            // ==========================================
+
             await connection.commit();
 
-            // Delete old S3 files only after successful database commit.
+            // ==========================================
+            // DELETE OLD S3 FILES AFTER COMMIT
+            // ==========================================
+
             for (const row of orderedOldImages) {
+
                 if (row?.IMAGE_PATH) {
+
                     try {
+
                         await deleteS3File(row.IMAGE_PATH);
+
                     } catch (error) {
+
                         console.error(
                             "Old image S3 deletion failed:",
                             error.message
@@ -1078,10 +1346,15 @@ router.put(
             }
 
             for (const row of orderedOldVideos) {
+
                 if (row?.VIDEO_PATH) {
+
                     try {
+
                         await deleteS3File(row.VIDEO_PATH);
+
                     } catch (error) {
+
                         console.error(
                             "Old video S3 deletion failed:",
                             error.message
@@ -1090,32 +1363,79 @@ router.put(
                 }
             }
 
+            // ==========================================
+            // SUCCESS RESPONSE
+            // ==========================================
+
             return res.status(200).json({
+
                 success: true,
+
                 message: "Product variant updated successfully",
+
                 data: {
+
                     VARIANT_ID: variantId,
+
+                    PRODUCT_ID: productId,
+
+                    SELLER_ID: FINAL_SELLER_ID,
+
+                    UPDATED_BY: USER_ID,
+
+                    USER_TYPE: USER_TYPE,
+
                     updated_images: imageIds.length,
+
                     updated_videos: videoIds.length,
+
                     added_images: addedImageRows,
+
                     added_videos: addedVideoRows
                 }
             });
 
         } catch (error) {
+
+            console.error(
+                "Variant Update Error:",
+                error
+            );
+
             if (connection) {
-                await connection.rollback();
+
+                try {
+
+                    await connection.rollback();
+
+                } catch (rollbackError) {
+
+                    console.error(
+                        "Rollback Error:",
+                        rollbackError.message
+                    );
+                }
             }
 
             await cleanupUploadedFiles(uploadedFiles);
 
-            return res.status(500).json({
+            return res.status(error.statusCode || 500).json({
+
                 success: false,
-                message: error.message
+
+                message:
+                    error.sqlMessage ||
+                    error.message ||
+                    "Failed to update product variant"
             });
 
         } finally {
-            if (connection) connection.release();
+
+            if (connection) {
+                connection.release();
+            }
+
+            cleanupTempFiles?.(req.files || []);
         }
     }
 );
