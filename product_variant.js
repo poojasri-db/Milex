@@ -349,15 +349,34 @@ router.post(
     authenticateToken,
     handleVariantMedia,
     async (req, res) => {
+
         const uploadedFiles = [];
         let connection;
 
         try {
-            const {
-                SELLER_ID,
-                USER_ID,
-                SELLER_NAME
-            } = getTokenDetails(req);
+
+            // ==========================================
+            // AUTHENTICATED USER
+            // ==========================================
+
+            const user = req.user;
+
+            const USER_ID = user.USER_ID;
+
+            const USER_TYPE = String(user.USER_TYPE || "")
+                .trim()
+                .toUpperCase();
+
+            if (!["SELLER", "ADMIN"].includes(USER_TYPE)) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Only SELLER and ADMIN can insert variants"
+                });
+            }
+
+            // ==========================================
+            // REQUEST BODY
+            // ==========================================
 
             const {
                 VARIANT_NAME,
@@ -372,7 +391,11 @@ router.post(
                 PRODUCT_ID
             } = req.body;
 
-            if (!PRODUCT_ID || Number(PRODUCT_ID) <= 0) {
+            if (
+                !PRODUCT_ID ||
+                !Number.isSafeInteger(Number(PRODUCT_ID)) ||
+                Number(PRODUCT_ID) <= 0
+            ) {
                 return res.status(400).json({
                     success: false,
                     message: "Valid PRODUCT_ID is required"
@@ -381,6 +404,10 @@ router.post(
 
             const productId = Number(PRODUCT_ID);
 
+            // ==========================================
+            // PARSE SIZES
+            // ==========================================
+
             let sizes = parseJsonArray(SIZE, "SIZE");
 
             if (sizes.length === 0) {
@@ -388,6 +415,7 @@ router.post(
             }
 
             sizes = sizes.map(size => {
+
                 if (
                     size === null ||
                     size === "" ||
@@ -406,13 +434,19 @@ router.post(
             });
 
             if (new Set(sizes).size !== sizes.length) {
-                throw new Error("Duplicate SIZE values are not allowed");
+                throw new Error(
+                    "Duplicate SIZE values are not allowed"
+                );
             }
+
+            // ==========================================
+            // VALIDATE MEDIA FIELDS
+            // ==========================================
 
             const files = req.files || [];
 
-            // Validate media fields against requested sizes.
             for (const file of files) {
+
                 const match = file.fieldname.match(
                     /^(images|videos)_(\d+|null)$/
                 );
@@ -434,14 +468,111 @@ router.post(
                 }
             }
 
+            // ==========================================
+            // DATABASE CONNECTION
+            // ==========================================
+
             connection = await db.getConnection();
+
             await connection.beginTransaction();
+
+            // ==========================================
+            // GET PRODUCT AND VALIDATE OWNERSHIP
+            // ==========================================
+
+            const [productRows] = await connection.query(
+                `SELECT
+                    PRODUCT_ID,
+                    SELLER_ID,
+                    IS_ACTIVE
+                 FROM m_products
+                 WHERE PRODUCT_ID = ?
+                 LIMIT 1
+                 FOR UPDATE`,
+                [productId]
+            );
+
+            if (productRows.length === 0) {
+
+                const error = new Error("Product does not exist");
+                error.statusCode = 404;
+                throw error;
+            }
+
+            const product = productRows[0];
+
+            if (
+                String(product.IS_ACTIVE || "").trim().toUpperCase() !== "YES"
+            ) {
+                const error = new Error("Product is inactive");
+                error.statusCode = 400;
+                throw error;
+            }
+
+            // ==========================================
+            // SELLER OWNERSHIP VALIDATION
+            // ==========================================
+
+            const FINAL_SELLER_ID = product.SELLER_ID === null
+                ? null
+                : Number(product.SELLER_ID);
+
+            if (USER_TYPE === "SELLER") {
+
+                if (
+                    !user.SELLER_ID ||
+                    Number(user.SELLER_ID) !== FINAL_SELLER_ID
+                ) {
+                    const error = new Error(
+                        "You are not authorized to insert variants for this product"
+                    );
+
+                    error.statusCode = 403;
+                    throw error;
+                }
+            }
+
+            // ADMIN CAN INSERT VARIANTS FOR BOTH:
+            // SELLER-OWNED PRODUCTS AND PLATFORM PRODUCTS.
+
+            // ==========================================
+            // SELLER NAME
+            // ==========================================
+
+            let SELLER_NAME = null;
+
+            if (FINAL_SELLER_ID !== null) {
+
+                const [sellerRows] = await connection.query(
+                    `SELECT SELLER_NAME
+                     FROM m_seller_onboarding
+                     WHERE SELLER_ID = ?
+                     LIMIT 1`,
+                    [FINAL_SELLER_ID]
+                );
+
+                if (sellerRows.length === 0) {
+
+                    const error = new Error("Seller does not exist");
+                    error.statusCode = 400;
+                    throw error;
+                }
+
+                SELLER_NAME = sellerRows[0].SELLER_NAME;
+            }
+
+            // ==========================================
+            // INSERT VARIANTS
+            // ==========================================
 
             const insertedVariants = [];
 
             for (const sizeId of sizes) {
+
                 const [result] = await connection.query(
-                    `CALL sp_o_product_variant_insert(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    `CALL sp_o_product_variant_insert(
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    )`,
                     [
                         VARIANT_NAME || null,
                         BARCODE || null,
@@ -453,7 +584,7 @@ router.post(
                         STOCK_QUANTITY || 0,
                         VARIANT_IMAGE || null,
                         productId,
-                        SELLER_ID,
+                        FINAL_SELLER_ID,
                         SELLER_NAME,
                         USER_ID
                     ]
@@ -466,6 +597,10 @@ router.post(
                         "Unable to retrieve inserted VARIANT_ID. Check sp_o_product_variant_insert output."
                     );
                 }
+
+                // ==========================================
+                // VARIANT MEDIA
+                // ==========================================
 
                 const variantImages = files.filter(file =>
                     file.fieldname ===
@@ -480,7 +615,12 @@ router.post(
                 const insertedImages = [];
                 const insertedVideos = [];
 
+                // ==========================================
+                // UPLOAD IMAGES
+                // ==========================================
+
                 for (const file of variantImages) {
+
                     const imageUrl = await uploadToS3(
                         file,
                         productId,
@@ -503,7 +643,12 @@ router.post(
                     });
                 }
 
+                // ==========================================
+                // UPLOAD VIDEOS
+                // ==========================================
+
                 for (const file of variantVideos) {
+
                     const videoUrl = await uploadToS3(
                         file,
                         productId,
@@ -517,7 +662,11 @@ router.post(
                         `INSERT INTO o_product_variant_video
                          (VARIANT_ID, VIDEO_PATH, CREATED_BY)
                          VALUES (?, ?, ?)`,
-                        [variantId, videoUrl, USER_ID]
+                        [
+                            variantId,
+                            videoUrl,
+                            USER_ID
+                        ]
                     );
 
                     insertedVideos.push({
@@ -527,38 +676,86 @@ router.post(
                 }
 
                 insertedVariants.push({
+
                     VARIANT_ID: variantId,
+
+                    PRODUCT_ID: productId,
+
+                    SELLER_ID: FINAL_SELLER_ID,
+
                     SIZE: sizeId,
+
                     IMAGES: insertedImages,
+
                     VIDEOS: insertedVideos
                 });
             }
 
+            // ==========================================
+            // COMMIT
+            // ==========================================
+
             await connection.commit();
 
             return res.status(201).json({
+
                 success: true,
+
                 message: "Product variant(s) inserted successfully",
-                data: insertedVariants
+
+                data: {
+
+                    PRODUCT_ID: productId,
+
+                    SELLER_ID: FINAL_SELLER_ID,
+
+                    CREATED_BY: USER_ID,
+
+                    PRODUCT_OWNER: FINAL_SELLER_ID === null
+                        ? "ADMIN"
+                        : "SELLER",
+
+                    variants: insertedVariants
+                }
             });
 
         } catch (error) {
+
+            console.error("Variant Insert Error:", error);
+
             if (connection) {
-                await connection.rollback();
+                try {
+                    await connection.rollback();
+                } catch (rollbackError) {
+                    console.error(
+                        "Rollback Error:",
+                        rollbackError.message
+                    );
+                }
             }
 
             await cleanupUploadedFiles(uploadedFiles);
 
-            return res.status(500).json({
+            return res.status(error.statusCode || 500).json({
+
                 success: false,
-                message: error.message
+
+                message: error.sqlMessage ||
+                    error.message ||
+                    "Failed to insert product variant"
             });
 
         } finally {
-            if (connection) connection.release();
+
+            if (connection) {
+                connection.release();
+            }
+
+            cleanupTempFiles?.(req.files || []);
         }
     }
 );
+
 
 // =====================================================
 // UPDATE VARIANT + REPLACE / ADD IMAGES AND VIDEOS
