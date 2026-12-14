@@ -1,3 +1,4 @@
+
 const express = require("express");
 const router = express.Router();
 const db = require("./db");
@@ -166,7 +167,7 @@ router.put("/update", authenticateToken, async (req, res) => {
 // ==========================================
 // GET BRAND
 // GET /api/brand_management/get
-// Access: ADMIN, SELLER
+// Access: ADMIN, SELLER, CUSTOMER
 // ==========================================
 
 router.get("/get", authenticateToken, async (req, res) => {
@@ -175,10 +176,10 @@ router.get("/get", authenticateToken, async (req, res) => {
             .trim()
             .toUpperCase();
 
-        if (!["ADMIN", "SELLER"].includes(userType)) {
+        if (!["ADMIN", "SELLER", "CUSTOMER"].includes(userType)) {
             return res.status(403).json({
                 status: false,
-                message: "Access denied. Admin or Seller only."
+                message: "Access denied. Admin, Seller or Customer only."
             });
         }
 
