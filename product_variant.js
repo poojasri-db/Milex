@@ -1663,36 +1663,100 @@ router.get("/get", async (req, res) => {
 
 router.delete("/delete", authenticateToken, async (req, res) => {
     try {
-        const { SELLER_ID } = getTokenDetails(req);
+
+        const tokenDetails = getTokenDetails(req);
+
+        const {
+            SELLER_ID
+        } = tokenDetails;
+
+        // Get logged-in user role
+        const USER_TYPE = String(
+            req.user?.USER_TYPE ||
+            req.user?.LOGIN_TYPE ||
+            req.user?.ROLE ||
+            tokenDetails.USER_TYPE ||
+            tokenDetails.LOGIN_TYPE ||
+            tokenDetails.ROLE ||
+            ""
+        ).toUpperCase();
 
         const { VARIANT_ID, PRODUCT_ID } = req.body;
 
-        if (!VARIANT_ID || !PRODUCT_ID) {
+        // =====================================
+        // ROLE VALIDATION
+        // =====================================
+
+        if (!["ADMIN", "SELLER"].includes(USER_TYPE)) {
+            return res.status(403).json({
+                success: false,
+                message: "Access denied. Only ADMIN and SELLER can delete variants."
+            });
+        }
+
+        // =====================================
+        // INPUT VALIDATION
+        // =====================================
+
+        if (!PRODUCT_ID || !VARIANT_ID) {
             return res.status(400).json({
                 success: false,
-                message: "VARIANT_ID and PRODUCT_ID are required"
+                message: "PRODUCT_ID and VARIANT_ID are required"
             });
         }
 
-        const exists = await checkVariant(
-            Number(PRODUCT_ID),
-            Number(VARIANT_ID),
-            SELLER_ID
-        );
+        const productId = Number(PRODUCT_ID);
+        const variantId = Number(VARIANT_ID);
 
-        if (!exists) {
-            return res.status(404).json({
+        if (
+            !Number.isInteger(productId) ||
+            productId <= 0 ||
+            !Number.isInteger(variantId) ||
+            variantId <= 0
+        ) {
+            return res.status(400).json({
                 success: false,
-                message: "Variant not found or does not belong to this seller"
+                message: "Invalid PRODUCT_ID or VARIANT_ID"
             });
         }
 
-        // Correct parameter order: PRODUCT_ID first, VARIANT_ID second
+        // =====================================
+        // SELLER VALIDATION
+        // ADMIN DOES NOT REQUIRE SELLER_ID
+        // =====================================
+
+        if (USER_TYPE === "SELLER") {
+
+            if (!SELLER_ID) {
+                return res.status(403).json({
+                    success: false,
+                    message: "SELLER_ID is missing from authentication token"
+                });
+            }
+
+            const exists = await checkVariant(
+                productId,
+                variantId,
+                SELLER_ID
+            );
+
+            if (!exists) {
+                return res.status(404).json({
+                    success: false,
+                    message: "Variant not found or does not belong to this seller"
+                });
+            }
+        }
+
+        // =====================================
+        // DELETE VARIANT
+        // =====================================
+
         await db.query(
             `CALL sp_o_product_variant_delete(?, ?)`,
             [
-                Number(PRODUCT_ID),
-                Number(VARIANT_ID)
+                productId,
+                variantId
             ]
         );
 
@@ -1702,12 +1766,16 @@ router.delete("/delete", authenticateToken, async (req, res) => {
         });
 
     } catch (error) {
+
+        console.error("DELETE VARIANT ERROR:", error);
+
         return res.status(500).json({
             success: false,
             message: error.message
         });
     }
 });
+
 
 // =====================================================
 // LEGACY IMAGE INSERT
