@@ -7,23 +7,62 @@ const authenticateToken = require("./auth_middleware");
 // ==========================================
 // RETURN REQUEST DASHBOARD COUNT
 // GET /api/return-requests/count
-// ADMIN ONLY
+// ADMIN + SELLER
 // ==========================================
 
 router.get("/count", authenticateToken, async (req, res) => {
     try {
 
         // ==========================================
-        // ADMIN AUTHORIZATION
+        // GET USER DETAILS FROM TOKEN
         // ==========================================
 
-        if (
-            String(req.user.USER_TYPE || "").trim().toUpperCase() !== "ADMIN"
-        ) {
+        const USER_TYPE = String(
+            req.user.USER_TYPE || ""
+        ).trim().toUpperCase();
+
+        let SELLER_ID = null;
+
+        // ==========================================
+        // ADMIN LOGIN
+        // ==========================================
+
+        if (USER_TYPE === "ADMIN") {
+
+            // NULL = ALL SELLERS
+
+            SELLER_ID = null;
+
+        }
+
+        // ==========================================
+        // SELLER LOGIN
+        // ==========================================
+
+        else if (USER_TYPE === "SELLER") {
+
+            SELLER_ID = req.user.SELLER_ID;
+
+            if (!SELLER_ID) {
+                return res.status(401).json({
+                    success: false,
+                    message: "Seller ID not found in token"
+                });
+            }
+
+        }
+
+        // ==========================================
+        // OTHER USER TYPES
+        // ==========================================
+
+        else {
+
             return res.status(403).json({
                 success: false,
-                message: "Access denied. Admin only."
+                message: "Access denied"
             });
+
         }
 
         // ==========================================
@@ -31,7 +70,8 @@ router.get("/count", authenticateToken, async (req, res) => {
         // ==========================================
 
         const [result] = await db.query(
-            "CALL sp_o_return_requests_count()"
+            "CALL sp_o_return_requests_count(?)",
+            [SELLER_ID]
         );
 
         const data = result[0][0] || {};
