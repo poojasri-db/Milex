@@ -30,6 +30,7 @@ const s3 = new S3Client({
 // TOKEN DETAILS
 // =====================================================
 
+
 function getTokenDetails(req) {
     const user = req.user || {};
 
@@ -37,7 +38,8 @@ function getTokenDetails(req) {
         user.SELLER_ID ??
         user.seller_id ??
         user.SELLERID ??
-        user.sellerId;
+        user.sellerId ??
+        null;
 
     const userId =
         user.USER_ID ??
@@ -52,18 +54,33 @@ function getTokenDetails(req) {
         user.sellerName ??
         null;
 
-    if (!sellerId || !Number.isInteger(Number(sellerId))) {
-        throw new Error("SELLER_ID is missing from authentication token");
-    }
+    const userType =
+        user.USER_TYPE ??
+        user.user_type ??
+        user.LOGIN_TYPE ??
+        user.login_type ??
+        user.ROLE ??
+        user.role ??
+        null;
 
+    // USER_ID validation
     if (!userId || !Number.isInteger(Number(userId))) {
         throw new Error("USER_ID is missing from authentication token");
     }
 
+    // SELLER_ID is optional for ADMIN
+    if (
+        sellerId !== null &&
+        (!Number.isInteger(Number(sellerId)) || Number(sellerId) <= 0)
+    ) {
+        throw new Error("Invalid SELLER_ID in authentication token");
+    }
+
     return {
-        SELLER_ID: Number(sellerId),
+        SELLER_ID: sellerId ? Number(sellerId) : null,
         USER_ID: Number(userId),
-        SELLER_NAME: sellerName
+        SELLER_NAME: sellerName,
+        USER_TYPE: userType ? String(userType).toUpperCase() : null
     };
 }
 
@@ -305,7 +322,6 @@ async function cleanupUploadedFiles(urls) {
         }
     }
 }
-
 async function checkVariant(productId, variantId, sellerId, connection = db) {
     const [rows] = await connection.query(
         `SELECT VARIANT_ID
@@ -1664,39 +1680,12 @@ router.get("/get", async (req, res) => {
 router.delete("/delete", authenticateToken, async (req, res) => {
     try {
 
-        const tokenDetails = getTokenDetails(req);
-
         const {
-            SELLER_ID
-        } = tokenDetails;
+            SELLER_ID,
+            USER_TYPE
+        } = getTokenDetails(req);
 
-        // Get logged-in user role
-        const USER_TYPE = String(
-            req.user?.USER_TYPE ||
-            req.user?.LOGIN_TYPE ||
-            req.user?.ROLE ||
-            tokenDetails.USER_TYPE ||
-            tokenDetails.LOGIN_TYPE ||
-            tokenDetails.ROLE ||
-            ""
-        ).toUpperCase();
-
-        const { VARIANT_ID, PRODUCT_ID } = req.body;
-
-        // =====================================
-        // ROLE VALIDATION
-        // =====================================
-
-        if (!["ADMIN", "SELLER"].includes(USER_TYPE)) {
-            return res.status(403).json({
-                success: false,
-                message: "Access denied. Only ADMIN and SELLER can delete variants."
-            });
-        }
-
-        // =====================================
-        // INPUT VALIDATION
-        // =====================================
+        const { PRODUCT_ID, VARIANT_ID } = req.body;
 
         if (!PRODUCT_ID || !VARIANT_ID) {
             return res.status(400).json({
@@ -1705,26 +1694,14 @@ router.delete("/delete", authenticateToken, async (req, res) => {
             });
         }
 
-        const productId = Number(PRODUCT_ID);
-        const variantId = Number(VARIANT_ID);
-
-        if (
-            !Number.isInteger(productId) ||
-            productId <= 0 ||
-            !Number.isInteger(variantId) ||
-            variantId <= 0
-        ) {
-            return res.status(400).json({
+        if (!["ADMIN", "SELLER"].includes(USER_TYPE)) {
+            return res.status(403).json({
                 success: false,
-                message: "Invalid PRODUCT_ID or VARIANT_ID"
+                message: "Unauthorized access"
             });
         }
 
-        // =====================================
-        // SELLER VALIDATION
-        // ADMIN DOES NOT REQUIRE SELLER_ID
-        // =====================================
-
+        // SELLER OWNERSHIP VALIDATION
         if (USER_TYPE === "SELLER") {
 
             if (!SELLER_ID) {
@@ -1735,8 +1712,8 @@ router.delete("/delete", authenticateToken, async (req, res) => {
             }
 
             const exists = await checkVariant(
-                productId,
-                variantId,
+                Number(PRODUCT_ID),
+                Number(VARIANT_ID),
                 SELLER_ID
             );
 
@@ -1748,15 +1725,13 @@ router.delete("/delete", authenticateToken, async (req, res) => {
             }
         }
 
-        // =====================================
-        // DELETE VARIANT
-        // =====================================
+        // ADMIN DOES NOT REQUIRE SELLER_ID
 
         await db.query(
             `CALL sp_o_product_variant_delete(?, ?)`,
             [
-                productId,
-                variantId
+                Number(PRODUCT_ID),
+                Number(VARIANT_ID)
             ]
         );
 
@@ -1766,7 +1741,6 @@ router.delete("/delete", authenticateToken, async (req, res) => {
         });
 
     } catch (error) {
-
         console.error("DELETE VARIANT ERROR:", error);
 
         return res.status(500).json({
@@ -1775,7 +1749,6 @@ router.delete("/delete", authenticateToken, async (req, res) => {
         });
     }
 });
-
 
 // =====================================================
 // LEGACY IMAGE INSERT
