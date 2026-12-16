@@ -39,24 +39,34 @@ router.post("/", authenticateToken, async (req, res) => {
 
         const {
             CART_ID = 0,
+            QUANTITY,
             DELIVERY_ADDRESS_ID,
             BILLING_ADDRESS_ID,
             PAYMENT_METHOD,
             SHIPPING_CHARGES = 0
         } = req.body;
 
-        if (!DELIVERY_ADDRESS_ID || !BILLING_ADDRESS_ID || !PAYMENT_METHOD) {
+        if (
+            !DELIVERY_ADDRESS_ID ||
+            !BILLING_ADDRESS_ID ||
+            !PAYMENT_METHOD ||
+            QUANTITY === undefined ||
+            QUANTITY === null ||
+            !Number.isInteger(Number(QUANTITY)) ||
+            Number(QUANTITY) <= 0
+        ) {
             return res.status(400).json({
                 success: false,
-                message: "DELIVERY_ADDRESS_ID, BILLING_ADDRESS_ID and PAYMENT_METHOD are required"
+                message: "DELIVERY_ADDRESS_ID, BILLING_ADDRESS_ID, PAYMENT_METHOD and valid QUANTITY are required"
             });
         }
 
         const [result] = await db.query(
-            `CALL sp_o_place_order(?, ?, ?, ?, ?, ?, ?)`,
+            `CALL sp_o_place_order(?, ?, ?, ?, ?, ?, ?, ?)`,
             [
                 CUSTOMER_ID,
                 CART_ID,
+                QUANTITY,
                 DELIVERY_ADDRESS_ID,
                 BILLING_ADDRESS_ID,
                 PAYMENT_METHOD,
