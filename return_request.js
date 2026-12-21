@@ -5,6 +5,35 @@ const db = require("./db");
 const authenticateToken = require("./auth_middleware");
 const ExcelJS = require("exceljs");
 
+const multer = require("multer");
+const { S3Client, PutObjectCommand } = require("@aws-sdk/client-s3");
+
+// ==========================================
+// MULTER CONFIGURATION
+// ==========================================
+
+const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: {
+        fileSize: 5 * 1024 * 1024
+    },
+    fileFilter: (req, file, cb) => {
+        if (file.mimetype.startsWith("image/")) {
+            cb(null, true);
+        } else {
+            cb(new Error("Only image files are allowed"));
+        }
+    }
+});
+
+// ==========================================
+// AWS S3 CONFIGURATION
+// ==========================================
+
+const s3 = new S3Client({
+    region: process.env.AWS_REGION
+});
+
 // ==========================================
 // APPLY JWT AUTHENTICATION
 // ==========================================
@@ -48,91 +77,142 @@ const adminOnly = (req, res) => {
     return true;
 };
 
-
 // ==========================================
 // INSERT RETURN REQUEST
 // POST /api/return-requests/insert
 // ADMIN / CUSTOMER
+// MULTIPLE IMAGE UPLOAD
 // ==========================================
 
+router.post(
+    "/",
+    upload.array("RETURN_IMAGES", 10),
+    async (req, res) => {
+        try {
 
-
-router.post("/", authenticateToken, async (req, res) => {
-    try {
-        const {
-            ORDER_NUMBER,
-            ORDER_ID,
-            REASON_ID,
-            RETURN_DESCRIPTION,
-            RETURN_OPTION,
-            REFUND_METHOD,
-            PRODUCT_ID,
-            VARIANT_ID,
-            SELLER_ID,
-            PICKUP_ADDRESS_ID
-        } = req.body;
-
-        const CREATED_BY = req.user.USER_ID || req.user.sub;
-
-        // VARIANT_ID IS OPTIONAL
-        const OPTIONAL_VARIANT_ID =
-            VARIANT_ID === undefined ||
-            VARIANT_ID === null ||
-            VARIANT_ID === "" ||
-            Number(VARIANT_ID) <= 0
-                ? null
-                : Number(VARIANT_ID);
-
-        const [result] = await db.query(
-            `CALL sp_o_return_requests_insert(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
+            const {
                 ORDER_NUMBER,
                 ORDER_ID,
                 REASON_ID,
-                RETURN_DESCRIPTION || null,
+                RETURN_DESCRIPTION,
                 RETURN_OPTION,
-                REFUND_METHOD || null,
+                REFUND_METHOD,
                 PRODUCT_ID,
-                OPTIONAL_VARIANT_ID,
+                VARIANT_ID,
                 SELLER_ID,
-                PICKUP_ADDRESS_ID,
-                CREATED_BY
-            ]
-        );
+                PICKUP_ADDRESS_ID
+            } = req.body;
 
-        const response = result[0][0];
+            const CREATED_BY = req.user.USER_ID || req.user.sub;
 
-        if (!response || response.STATUS === "ERROR") {
-            return res.status(400).json({
+            // VARIANT_ID IS OPTIONAL
+
+            const OPTIONAL_VARIANT_ID =
+                VARIANT_ID === undefined ||
+                VARIANT_ID === null ||
+                VARIANT_ID === "" ||
+                Number(VARIANT_ID) <= 0
+                    ? null
+                    : Number(VARIANT_ID);
+
+            // ==========================================
+            // UPLOAD MULTIPLE RETURN IMAGES TO S3
+            // ==========================================
+
+            const RETURN_IMAGES = [];
+
+            if (req.files && req.files.length > 0) {
+
+                for (const file of req.files) {
+
+                    const fileName = `${Date.now()}-${Math.random()
+                        .toString(36)
+                        .substring(2, 10)}-${file.originalname.replace(
+                            /[^a-zA-Z0-9._-]/g,
+                            "_"
+                        )}`;
+
+                    const s3Key = `return-images/${fileName}`;
+
+                    await s3.send(
+                        new PutObjectCommand({
+                            Bucket: process.env.AWS_S3_BUCKET,
+                            Key: s3Key,
+                            Body: file.buffer,
+                            ContentType: file.mimetype
+                        })
+                    );
+
+                    const imageUrl =
+                        `https://${process.env.AWS_S3_BUCKET}.s3.${process.env.AWS_REGION}.amazonaws.com/${s3Key}`;
+
+                    RETURN_IMAGES.push(imageUrl);
+                }
+            }
+
+            // ==========================================
+            // CALL STORED PROCEDURE
+            // ==========================================
+
+            const [result] = await db.query(
+                `CALL sp_o_return_requests_insert(
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                )`,
+                [
+                    ORDER_NUMBER,
+                    ORDER_ID,
+                    REASON_ID,
+                    RETURN_DESCRIPTION || null,
+                    JSON.stringify(RETURN_IMAGES),
+                    RETURN_OPTION,
+                    REFUND_METHOD || null,
+                    PRODUCT_ID,
+                    OPTIONAL_VARIANT_ID,
+                    SELLER_ID,
+                    PICKUP_ADDRESS_ID,
+                    CREATED_BY
+                ]
+            );
+
+            const response = result[0][0];
+
+            if (!response || response.STATUS === "ERROR") {
+                return res.status(400).json({
+                    STATUS: "ERROR",
+                    MESSAGE: response?.ERROR_MESSAGE || "Request failed"
+                });
+            }
+
+            return res.status(200).json({
+                STATUS: "SUCCESS",
+                MESSAGE: Number(RETURN_OPTION) === 1
+                    ? "Replacement order created successfully"
+                    : "Refund request submitted successfully",
+                DATA: {
+                    ...response,
+                    RETURN_IMAGES
+                }
+            });
+
+        } catch (error) {
+
+            console.error("Return Request Insert Error:", error);
+
+            return res.status(500).json({
                 STATUS: "ERROR",
-                MESSAGE: response?.ERROR_MESSAGE || "Request failed"
+                MESSAGE: error.message
             });
         }
-
-        return res.status(200).json({
-            STATUS: "SUCCESS",
-            MESSAGE: Number(RETURN_OPTION) === 1
-                ? "Replacement order created successfully"
-                : "Refund request submitted successfully",
-            DATA: response
-        });
-
-    } catch (error) {
-        console.error("Return Request Insert Error:", error);
-
-        return res.status(500).json({
-            STATUS: "ERROR",
-            MESSAGE: error.message
-        });
     }
-});
+);
 
-
-
-
+// ==========================================
 // UPDATE RETURN REQUEST
+// ==========================================
+
 router.put("/update", authenticateToken, async (req, res) => {
     try {
+
         const {
             RETURN_ID,
             ACTION,
@@ -142,6 +222,7 @@ router.put("/update", authenticateToken, async (req, res) => {
         const USER_ID = req.user.USER_ID || req.user.sub;
 
         // Validate RETURN_ID
+
         if (!RETURN_ID) {
             return res.status(400).json({
                 STATUS: "ERROR",
@@ -150,6 +231,7 @@ router.put("/update", authenticateToken, async (req, res) => {
         }
 
         // Validate USER_ID
+
         if (!USER_ID) {
             return res.status(400).json({
                 STATUS: "ERROR",
@@ -158,10 +240,14 @@ router.put("/update", authenticateToken, async (req, res) => {
         }
 
         // ACTION is optional for status-only updates
+
         let FINAL_ACTION = null;
 
-        if (ACTION !== null && ACTION !== undefined &&
-            String(ACTION).trim() !== "") {
+        if (
+            ACTION !== null &&
+            ACTION !== undefined &&
+            String(ACTION).trim() !== ""
+        ) {
 
             FINAL_ACTION = String(ACTION).trim().toUpperCase();
 
@@ -174,6 +260,7 @@ router.put("/update", authenticateToken, async (req, res) => {
         }
 
         // Validate RETURN_STATUS
+
         if (
             RETURN_STATUS === null ||
             RETURN_STATUS === undefined ||
@@ -186,6 +273,7 @@ router.put("/update", authenticateToken, async (req, res) => {
         }
 
         // Call stored procedure
+
         const [result] = await db.query(
             "CALL sp_o_return_requests_update(?, ?, ?, ?)",
             [
@@ -211,6 +299,7 @@ router.put("/update", authenticateToken, async (req, res) => {
         });
 
     } catch (error) {
+
         console.error("UPDATE RETURN REQUEST ERROR:", error);
 
         return res.status(500).json({
@@ -220,12 +309,13 @@ router.put("/update", authenticateToken, async (req, res) => {
     }
 });
 
-
-
-
+// ==========================================
 // GET RETURN REQUESTS
+// ==========================================
+
 router.get("/get", authenticateToken, async (req, res) => {
     try {
+
         const {
             DAYS = 30,
             SELLER_ID = -1,
@@ -236,6 +326,7 @@ router.get("/get", authenticateToken, async (req, res) => {
         } = req.query;
 
         // Validate DAYS
+
         if (![7, 30, 60, 90, 180].includes(Number(DAYS))) {
             return res.status(400).json({
                 STATUS: "ERROR",
@@ -244,6 +335,7 @@ router.get("/get", authenticateToken, async (req, res) => {
         }
 
         // Validate LIMIT and OFFSET
+
         if (
             Number(LIMIT) <= 0 ||
             !Number.isInteger(Number(LIMIT)) ||
@@ -281,6 +373,7 @@ router.get("/get", authenticateToken, async (req, res) => {
         });
 
     } catch (error) {
+
         console.error("GET RETURN REQUEST ERROR:", error);
 
         return res.status(500).json({
@@ -289,8 +382,6 @@ router.get("/get", authenticateToken, async (req, res) => {
         });
     }
 });
-
-
 
 // ==========================================
 // DELETE RETURN REQUEST
@@ -341,8 +432,6 @@ router.delete("/delete", async (req, res) => {
         });
     }
 });
-
-
 
 // ==========================================
 // EXPORT RETURN REQUESTS
@@ -397,7 +486,6 @@ router.get("/export", async (req, res) => {
                 success: false,
                 message: "Access denied"
             });
-
         }
 
         // DAYS VALIDATION
@@ -622,8 +710,5 @@ router.get("/export", async (req, res) => {
 
     }
 });
-
-
-
 
 module.exports = router;
