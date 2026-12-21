@@ -315,6 +315,7 @@ router.put("/update", authenticateToken, async (req, res) => {
 
 router.get("/get", authenticateToken, async (req, res) => {
     try {
+
         const {
             DAYS = 30,
             SELLER_ID = -1,
@@ -324,12 +325,16 @@ router.get("/get", authenticateToken, async (req, res) => {
             OFFSET = 0
         } = req.query;
 
+        // Validate DAYS
+
         if (![7, 30, 60, 90, 180].includes(Number(DAYS))) {
             return res.status(400).json({
                 STATUS: "ERROR",
                 MESSAGE: "Invalid DAYS. Allowed values are 7, 30, 60, 90, 180"
             });
         }
+
+        // Validate LIMIT and OFFSET
 
         if (
             Number(LIMIT) <= 0 ||
@@ -355,18 +360,7 @@ router.get("/get", authenticateToken, async (req, res) => {
             ]
         );
 
-        const returnRequests = (result[0] || []).map(row => ({
-            ...row,
-
-            RETURN_IMAGES: row.RETURN_IMAGES
-                ? (
-                    Array.isArray(row.RETURN_IMAGES)
-                        ? row.RETURN_IMAGES
-                        : JSON.parse(row.RETURN_IMAGES)
-                  )
-                : []
-        }));
-
+        const returnRequests = result[0] || [];
         const totalRecords = result[1]?.[0]?.TOTAL_RECORDS || 0;
 
         return res.status(200).json({
@@ -379,6 +373,7 @@ router.get("/get", authenticateToken, async (req, res) => {
         });
 
     } catch (error) {
+
         console.error("GET RETURN REQUEST ERROR:", error);
 
         return res.status(500).json({
@@ -387,7 +382,6 @@ router.get("/get", authenticateToken, async (req, res) => {
         });
     }
 });
-
 
 // ==========================================
 // DELETE RETURN REQUEST
