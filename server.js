@@ -1,8 +1,8 @@
-
 require("dotenv").config();
 
 const express = require("express");
 const cors = require("cors");
+const path = require("path");
 const s3Routes = require("./s3_upload");
 
 const app = express();
@@ -10,8 +10,7 @@ const app = express();
 // ==========================================
 // CORS CONFIGURATION
 // ==========================================
-// Allow every frontend address. "origin: true" sends the requesting address back
-// (a plain "*" is rejected by browsers when the request carries cookies, as login does).
+
 app.use(cors({
     origin: true,
     credentials: true,
@@ -22,11 +21,22 @@ app.use(cors({
 // ==========================================
 // BODY PARSER
 // ==========================================
+
 app.use(express.json());
+
+// ==========================================
+// SERVE LOCAL UPLOADED IMAGES
+// ==========================================
+
+app.use(
+    "/uploads",
+    express.static(path.join(__dirname, "uploads"))
+);
 
 // ==========================================
 // API ROUTE IMPORTS
 // ==========================================
+
 const sellerOnboarding = require("./seller_onboarding");
 const customerregistration = require("./customer_registration");
 const userLogin = require("./user_login");
@@ -91,10 +101,10 @@ const gstin = require("./gstin");
 const deals = require("./deals");
 const quantity = require("./quantity");
 
-
 // ==========================================
 // API ROUTE REGISTRATION
 // ==========================================
+
 app.use("/api/seller_onboarding", sellerOnboarding);
 app.use("/api/customer_registration", customerregistration);
 app.use("/api/user", userLogin);
@@ -160,10 +170,10 @@ app.use("/api/gstin", gstin);
 app.use("/api/deals", deals);
 app.use("/api/quantity", quantity);
 
-
 // ==========================================
 // TEST ROUTE
 // ==========================================
+
 app.get("/", (req, res) => {
     res.send("API server is running");
 });
@@ -171,6 +181,7 @@ app.get("/", (req, res) => {
 // ==========================================
 // ERROR HANDLER
 // ==========================================
+
 app.use((err, req, res, next) => {
     console.error("API Error:", err.message);
 
@@ -187,9 +198,11 @@ app.use((err, req, res, next) => {
 // ==========================================
 // START SERVER
 // ==========================================
+
 const PORT = process.env.PORT || 81;
 
 app.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);
     console.log(`API URL: http://localhost:${PORT}`);
+    console.log(`Local uploads: ${path.join(__dirname, "uploads")}`);
 });

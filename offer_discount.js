@@ -1,22 +1,15 @@
 const express = require("express");
 const router = express.Router();
 const multer = require("multer");
-
-const db = require("./db");
-const s3 = require("./s3");
-
-const {
-    PutObjectCommand
-} = require("@aws-sdk/client-s3");
-
+const fs = require("fs");
+const path = require("path");
 const { randomUUID } = require("crypto");
+const db = require("./db");
+const authenticateToken = require("./auth_middleware");
 
-// S3 CONFIGURATION
-
-const BUCKET_NAME = process.env.AWS_BUCKET_NAME;
-const REGION = process.env.AWS_REGION || "ap-south-1";
-
-// MULTER CONFIGURATION
+// ==========================================
+// LOCAL IMAGE UPLOAD CONFIGURATION
+// ==========================================
 
 const upload = multer({
     storage: multer.memoryStorage(),
@@ -31,7 +24,9 @@ const upload = multer({
         ];
 
         if (!allowedTypes.includes(file.mimetype)) {
-            return cb(new Error("Only JPG, PNG and WEBP images are allowed"));
+            return cb(
+                new Error("Only JPG, PNG and WEBP images are allowed")
+            );
         }
 
         cb(null, true);
@@ -43,14 +38,13 @@ const uploadImages = upload.fields([
     { name: "BANNER_IMAGE", maxCount: 1 }
 ]);
 
-// S3 IMAGE UPLOAD FUNCTION
+// ==========================================
+// SAVE IMAGE LOCALLY
+// ==========================================
 
-async function uploadToS3(file, folder) {
-
-    if (!file) return null;
-
-    if (!BUCKET_NAME) {
-        throw new Error("S3 bucket name is not configured");
+async function uploadToLocal(file, folder) {
+    if (!file) {
+        return null;
     }
 
     const extensions = {
@@ -60,25 +54,30 @@ async function uploadToS3(file, folder) {
     };
 
     const extension = extensions[file.mimetype];
+    const filename = `${randomUUID()}.${extension}`;
 
-    const key = `${folder}/${randomUUID()}.${extension}`;
+    const directory = path.join(
+        __dirname,
+        "uploads",
+        folder
+    );
 
-    const command = new PutObjectCommand({
-        Bucket: BUCKET_NAME,
-        Key: key,
-        Body: file.buffer,
-        ContentType: file.mimetype
+    await fs.promises.mkdir(directory, {
+        recursive: true
     });
 
-    await s3.send(command);
+    const filePath = path.join(directory, filename);
 
-    return `https://${BUCKET_NAME}.s3.${REGION}.amazonaws.com/${key}`;
+    await fs.promises.writeFile(filePath, file.buffer);
+
+    return `/uploads/${folder}/${filename}`;
 }
 
-// JSON ARRAY PARSER
+// ==========================================
+// PRODUCT AND CATEGORY JSON PARSER
+// ==========================================
 
 function parseIds(value, fieldName) {
-
     if (value === undefined || value === null || value === "") {
         return "[]";
     }
@@ -98,16 +97,19 @@ function parseIds(value, fieldName) {
     }
 
     if (ids.some(id => !Number.isSafeInteger(id) || id <= 0)) {
-        throw new Error(`${fieldName} must contain positive integer IDs`);
+        throw new Error(
+            `${fieldName} must contain positive integer IDs`
+        );
     }
 
     return JSON.stringify(ids);
 }
 
+// ==========================================
 // ERROR RESPONSE
+// ==========================================
 
 function errorResponse(res, error) {
-
     console.error("Offer Discount API Error:", error.message);
 
     return res.status(400).json({
@@ -116,14 +118,12 @@ function errorResponse(res, error) {
     });
 }
 
-// ==================================================
+// ==========================================
 // INSERT OFFER DISCOUNT
-// ==================================================
+// ==========================================
 
-router.post("/insert", uploadImages, async (req, res) => {
-
-    try {
-
+router.post("/insert", authenticateToken, uploadImages, async (req, res) => {
+        try {
         const {
             OFFER_NAME,
             OFFER_CODE,
@@ -138,38 +138,36 @@ router.post("/insert", uploadImages, async (req, res) => {
             START_DATE,
             END_DATE,
             PRODUCT_IDS,
-            CATEGORY_IDS,
-            CREATED_BY
+            CATEGORY_IDS
         } = req.body;
 
         const productIds = parseIds(PRODUCT_IDS, "PRODUCT_IDS");
         const categoryIds = parseIds(CATEGORY_IDS, "CATEGORY_IDS");
-
-        const offerImage = await uploadToS3(
+        const CREATED_BY = req.user.USER_ID;
+        const offerImage = await uploadToLocal(
             req.files?.OFFER_IMAGE?.[0],
             "offer-discount"
         );
 
-        const bannerImage = await uploadToS3(
+        const bannerImage = await uploadToLocal(
             req.files?.BANNER_IMAGE?.[0],
             "offer-discount/banner"
         );
 
-        const [result] = await db.query(
+        await db.query(
             `CALL sp_m_offers_discounts_insert(
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                ?, ?, ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?, ?, ?, ?, ?
             )`,
             [
                 OFFER_NAME || null,
                 OFFER_CODE || null,
                 offerImage,
-
                 bannerImage,
                 BANNER_TITLE || null,
                 BANNER_DESCRIPTION || null,
                 BANNER_TAG || null,
                 BANNER_TEXT || null,
-
                 OFFER_TYPE || null,
                 DISCOUNT_VALUE ?? null,
                 MINIMUM_ORDER_AMOUNT ?? null,
@@ -192,14 +190,12 @@ router.post("/insert", uploadImages, async (req, res) => {
     }
 });
 
-// ==================================================
+// ==========================================
 // UPDATE OFFER DISCOUNT
-// ==================================================
+// ==========================================
 
-router.put("/update", uploadImages, async (req, res) => {
-
-    try {
-
+router.put("/update", authenticateToken, uploadImages, async (req, res) => {
+        try {
         const {
             OFFER_ID,
             OFFER_NAME,
@@ -216,39 +212,37 @@ router.put("/update", uploadImages, async (req, res) => {
             END_DATE,
             PRODUCT_IDS,
             CATEGORY_IDS,
-            STATUS,
-            UPDATED_BY
+            STATUS
         } = req.body;
 
         const productIds = parseIds(PRODUCT_IDS, "PRODUCT_IDS");
         const categoryIds = parseIds(CATEGORY_IDS, "CATEGORY_IDS");
-
-        const offerImage = await uploadToS3(
+        const UPDATED_BY = req.user.USER_ID;
+        const offerImage = await uploadToLocal(
             req.files?.OFFER_IMAGE?.[0],
             "offer-discount"
         );
 
-        const bannerImage = await uploadToS3(
+        const bannerImage = await uploadToLocal(
             req.files?.BANNER_IMAGE?.[0],
             "offer-discount/banner"
         );
 
-        const [result] = await db.query(
+        await db.query(
             `CALL sp_m_offers_discounts_update(
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             )`,
             [
                 OFFER_ID || null,
                 OFFER_NAME || null,
                 OFFER_CODE || null,
                 offerImage,
-
                 bannerImage,
                 BANNER_TITLE || null,
                 BANNER_DESCRIPTION || null,
                 BANNER_TAG || null,
                 BANNER_TEXT || null,
-
                 OFFER_TYPE || null,
                 DISCOUNT_VALUE ?? null,
                 MINIMUM_ORDER_AMOUNT ?? null,
@@ -272,14 +266,12 @@ router.put("/update", uploadImages, async (req, res) => {
     }
 });
 
-// ==================================================
+// ==========================================
 // GET OFFER DISCOUNT
-// ==================================================
+// ==========================================
 
 router.get("/get", async (req, res) => {
-
     try {
-
         const {
             OFFER_ID = -1,
             LIMIT = 10,
@@ -323,26 +315,26 @@ router.get("/get", async (req, res) => {
     }
 });
 
-// ==================================================
+// ==========================================
 // DELETE OFFER DISCOUNT
-// ==================================================
+// ==========================================
 
 router.delete("/delete", async (req, res) => {
-
     try {
-
         const OFFER_ID = req.body?.OFFER_ID ?? req.query.OFFER_ID;
 
-        if (!OFFER_ID || !Number.isSafeInteger(Number(OFFER_ID)) ||
-            Number(OFFER_ID) <= 0) {
-
+        if (
+            !OFFER_ID ||
+            !Number.isSafeInteger(Number(OFFER_ID)) ||
+            Number(OFFER_ID) <= 0
+        ) {
             return res.status(400).json({
                 status: "FAILED",
                 message: "Valid OFFER_ID is required"
             });
         }
 
-        const [result] = await db.query(
+        await db.query(
             "CALL sp_m_offers_discounts_delete(?)",
             [OFFER_ID]
         );
@@ -357,10 +349,11 @@ router.delete("/delete", async (req, res) => {
     }
 });
 
+// ==========================================
 // MULTER ERROR HANDLER
+// ==========================================
 
 router.use((error, req, res, next) => {
-
     return res.status(400).json({
         status: "FAILED",
         message: error.message
