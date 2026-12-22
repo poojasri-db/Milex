@@ -204,5 +204,5 @@ const PORT = process.env.PORT || 81;
 app.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);
     console.log(`API URL: http://localhost:${PORT}`);
-    console.log(`Local upload: ${path.join(__dirname, "uploads")}`);
+    console.log(`Local uploads: ${path.join(__dirname, "uploads")}`);
 });
